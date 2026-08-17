@@ -22,6 +22,9 @@ export class FootnoteRefRun extends Run {
     public constructor() {
         super({
             style: "FootnoteReference",
+            size: 22,
+            sizeComplexScript: 22,
+            noProof: true,
         });
 
         this.root.push(new FootnoteRef());
