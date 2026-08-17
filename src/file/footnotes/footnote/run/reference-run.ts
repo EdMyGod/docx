@@ -82,7 +82,12 @@ export class FootnoteReferenceRun extends Run {
      * @param id - Unique identifier linking to the footnote content
      */
     public constructor(id: number) {
-        super({ style: "FootnoteReference" });
+        super({
+            style: "FootnoteReference",
+            size: 28,
+            sizeComplexScript: 28,
+            noProof: true,
+        });
 
         this.root.push(new FootnoteReference(id));
     }
