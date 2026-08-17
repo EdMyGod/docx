@@ -148,7 +148,7 @@ export class Heading5Style extends HeadingStyle {
 /**
  * Represents the Heading 6 paragraph style.
  *
- * Sixth-level heading style for the deepest nested sections.
+ * Sixth-level heading style for the deepest document sections.
  */
 export class Heading6Style extends HeadingStyle {
     public constructor(options: IBaseParagraphStyleOptions) {
@@ -236,6 +236,7 @@ export class FootnoteReferenceStyle extends StyleForCharacter {
             semiHidden: true,
             run: {
                 superScript: true,
+                size: 28,
             },
             ...options,
         });
@@ -256,7 +257,7 @@ export class FootnoteTextChar extends StyleForCharacter {
             link: "FootnoteText",
             semiHidden: true,
             run: {
-                size: 20,
+                size: 10,
             },
             ...options,
         });
