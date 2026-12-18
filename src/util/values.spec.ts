@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
     dateTimeValue,
+    decimalNumber,
     hexColorValue,
     hpsMeasureValue,
     longHexNumber,
@@ -12,6 +13,8 @@ import {
     signedHpsMeasureValue,
     signedTwipsMeasureValue,
     twipsMeasureValue,
+    uCharHexNumber,
+    universalMeasureToTwips,
     universalMeasureValue,
     unsignedDecimalNumber,
 } from "./values";
@@ -67,6 +70,14 @@ describe("values", () => {
         });
     });
 
+    describe("uCharHexNumber", () => {
+        it("should throw on a non-string from a JavaScript caller, which RegExp.test would coerce to valid hex and return as-is", () => {
+            // uCharHexNumber goes straight to the check, where hexColorValue
+            // would throw earlier, at charAt, without reaching it.
+            expect(() => uCharHexNumber(["FF"] as unknown as string)).to.throw();
+        });
+    });
+
     describe("hexColorValue", () => {
         it("should allow valid values", () => {
             expect(hexColorValue("auto")).to.eq("auto");
@@ -83,6 +94,26 @@ describe("values", () => {
             expect(() => hexColorValue("---")).to.throw();
             expect(() => hexColorValue("brown")).to.throw();
         });
+        it("should throw on values padded with whitespace, which Number() would otherwise accept and write into the XML as-is", () => {
+            expect(() => hexColorValue("FF000 ")).to.throw();
+            expect(() => hexColorValue("FF000\t")).to.throw();
+            expect(() => hexColorValue("FF000\n")).to.throw();
+            expect(() => longHexNumber("112233F ")).to.throw();
+            expect(() => shortHexNumber("FFF ")).to.throw();
+            expect(() => uCharHexNumber("F ")).to.throw();
+        });
+    });
+
+    describe("decimalNumber", () => {
+        it("should floor a number to an integer", () => {
+            expect(decimalNumber(10.7)).to.eq(10);
+            expect(decimalNumber(-5.3)).to.eq(-6);
+        });
+        it("should throw on NaN and infinities, which aren't integers ST_DecimalNumber can hold", () => {
+            expect(() => decimalNumber(NaN)).to.throw();
+            expect(() => decimalNumber(Infinity)).to.throw();
+            expect(() => decimalNumber(-Infinity)).to.throw();
+        });
     });
 
     describe("unsignedDecimalNumber", () => {
@@ -93,6 +124,7 @@ describe("values", () => {
         });
         it("should throw on invalid values", () => {
             expect(() => unsignedDecimalNumber(NaN)).to.throw();
+            expect(() => unsignedDecimalNumber(Infinity)).to.throw();
             expect(() => unsignedDecimalNumber(-10)).to.throw();
         });
     });
@@ -168,6 +200,32 @@ describe("values", () => {
     describe("dateTimeValue", () => {
         it("should allow valid values", () => {
             expect(dateTimeValue(new Date())).to.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:.\d+)?Z/);
+        });
+    });
+
+    describe("universalMeasureToTwips", () => {
+        it("should return numbers unchanged, as they are already twips", () => {
+            expect(universalMeasureToTwips(720)).to.equal(720);
+            expect(universalMeasureToTwips(0)).to.equal(0);
+        });
+
+        it("should convert every supported unit to twips", () => {
+            expect(universalMeasureToTwips("1in")).to.equal(1440);
+            expect(universalMeasureToTwips("72pt")).to.equal(1440);
+            expect(universalMeasureToTwips("6pc")).to.equal(1440);
+            expect(universalMeasureToTwips("6pi")).to.equal(1440);
+            expect(universalMeasureToTwips("2.54cm")).to.be.closeTo(1440, 1e-9);
+            expect(universalMeasureToTwips("25.4mm")).to.be.closeTo(1440, 1e-9);
+        });
+
+        it("should keep fractional and negative amounts", () => {
+            expect(universalMeasureToTwips("0.5in")).to.equal(720);
+            expect(universalMeasureToTwips("-1in")).to.equal(-1440);
+        });
+
+        it("should throw on an unknown unit or a malformed amount", () => {
+            expect(() => universalMeasureToTwips("10px" as never)).to.throw();
+            expect(() => universalMeasureToTwips("1.2.3in" as never)).to.throw();
         });
     });
 });

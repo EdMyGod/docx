@@ -3,12 +3,14 @@
  *
  * @module
  */
-import { Stream } from "stream";
+import type { Stream } from "stream";
 
 import type { File } from "@file/file";
 import type { OutputByType, OutputType } from "@util/output-type";
+import { zipFiles, zipOutput } from "@util/zip";
 
 import { Compiler, type IXmlifyedFile } from "./next-compiler";
+import { Stream as LegacyStream } from "./stream";
 
 /**
  * Prettify options for formatting XML output.
@@ -33,6 +35,12 @@ const convertPrettifyType = (
     prettify?: boolean | (typeof PrettifyType)[keyof typeof PrettifyType],
 ): (typeof PrettifyType)[keyof typeof PrettifyType] | undefined =>
     prettify === true ? PrettifyType.WITH_2_BLANKS : prettify === false ? undefined : prettify;
+
+// A document with macros is a .docm, whose type isn't a .docx's
+const mimeTypeOf = (file: File): string =>
+    file.Macros === undefined
+        ? "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        : "application/vnd.ms-word.document.macroEnabled.12";
 
 /**
  * Exports documents to various output formats.
@@ -72,12 +80,7 @@ export class Packer {
         prettify?: boolean | (typeof PrettifyType)[keyof typeof PrettifyType],
         overrides: readonly IXmlifyedFile[] = [],
     ): Promise<OutputByType[T]> {
-        const zip = this.compiler.compile(file, convertPrettifyType(prettify), overrides);
-        return zip.generateAsync({
-            type,
-            mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-            compression: "DEFLATE",
-        });
+        return zipOutput(zipFiles(this.compiler.compile(file, convertPrettifyType(prettify), overrides)), type, mimeTypeOf(file));
     }
 
     /**
@@ -163,6 +166,9 @@ export class Packer {
     /**
      * Exports a document to a Node.js Stream.
      *
+     * The stream gives the document as one Node.js Buffer, then ends. Where there's no Buffer, as in a browser, it
+     * emits an `error` event instead, so use `toBlob` there.
+     *
      * @param file - The document to export
      * @param prettify - Whether to prettify the XML output
      * @param overrides - Optional array of file overrides
@@ -173,17 +179,20 @@ export class Packer {
         prettify?: boolean | (typeof PrettifyType)[keyof typeof PrettifyType],
         overrides: readonly IXmlifyedFile[] = [],
     ): Stream {
-        const stream = new Stream();
-        const zip = this.compiler.compile(file, convertPrettifyType(prettify), overrides);
+        const stream = new LegacyStream();
+        const files = this.compiler.compile(file, convertPrettifyType(prettify), overrides);
 
-        zip.generateAsync({
-            type: "nodebuffer",
-            mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-            compression: "DEFLATE",
-        }).then((z) => {
-            stream.emit("data", z);
-            stream.emit("end");
-        });
+        // Zipped and given after the caller has had the chance to listen, as when JSZip zipped it, asynchronously. Failing
+        // to zip, as in a browser, which has no Buffer, is the stream's error, not a rejection nothing can catch
+        new Promise((resolve) => setTimeout(resolve))
+            .then(() => zipOutput(zipFiles(files), "nodebuffer", mimeTypeOf(file)))
+            .then(
+                (data) => {
+                    stream.emit("data", data);
+                    stream.emit("end");
+                },
+                (error) => stream.emit("error", error),
+            );
 
         return stream;
     }

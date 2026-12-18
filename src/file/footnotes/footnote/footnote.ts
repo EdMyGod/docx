@@ -9,9 +9,11 @@
  * @module
  */
 import type { Paragraph } from "@file/paragraph";
+import type { Table } from "@file/table";
 import { XmlComponent } from "@file/xml-components";
 
 import { FootnoteAttributes } from "./footnote-attributes";
+import { withNoteMark } from "./note-paragraph";
 import { FootnoteRefRun } from "./run/footnote-ref-run";
 
 /**
@@ -33,7 +35,7 @@ export const FootnoteType = {
  *
  * @property id - Unique numeric identifier for this footnote
  * @property type - Type of footnote (separator, continuationSeparator, or normal)
- * @property children - Array of paragraphs that make up the footnote content
+ * @property children - The paragraphs and tables that make up the footnote content
  *
  * @see {@link Footnote}
  */
@@ -42,8 +44,11 @@ export type IFootnoteOptions = {
     readonly id: number;
     /** Type of footnote (separator or continuation separator) */
     readonly type?: (typeof FootnoteType)[keyof typeof FootnoteType];
-    /** Paragraph content of the footnote */
-    readonly children: readonly Paragraph[];
+    /**
+     * The footnote's paragraphs and tables. The footnote's number starts its first paragraph, or, when it starts with a
+     * table, is in a paragraph of its own before it
+     */
+    readonly children: readonly (Paragraph | Table)[];
 };
 
 /**
@@ -90,14 +95,6 @@ export class Footnote extends XmlComponent {
             }),
         );
 
-        for (let i = 0; i < options.children.length; i++) {
-            const child = options.children[i];
-
-            if (i === 0) {
-                child.addRunToFront(new FootnoteRefRun());
-            }
-
-            this.root.push(child);
-        }
+        this.root.push(...withNoteMark(options.children, new FootnoteRefRun()));
     }
 }

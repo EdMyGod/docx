@@ -6,11 +6,15 @@
  *
  * @module
  */
+import { uniqueUuid } from "@util/convenience-functions";
+
 import { AppProperties } from "./app-properties/app-properties";
 import { ContentTypes } from "./content-types/content-types";
 import { CoreProperties, type IPropertiesOptions } from "./core-properties";
 import { CustomProperties } from "./custom-properties";
 import { HeaderFooterReferenceType, type ISectionPropertiesOptions } from "./document/body/section-properties";
+import { createSourcesProperties } from "./document-bibliography/document-bibliography";
+import { createMacroEvents } from "./document-macros/document-macros";
 import { DocumentWrapper } from "./document-wrapper";
 import { EndnotesWrapper } from "./endnotes-wrapper";
 import type { FileChild } from "./file-child";
@@ -21,13 +25,16 @@ import type { Footer, Header } from "./header";
 import { HeaderWrapper, type IDocumentHeader } from "./header-wrapper";
 import { Media } from "./media";
 import { Numbering } from "./numbering";
+import { PackageParts } from "./package-part/package-part";
 import { Comments } from "./paragraph/run/comment-run";
-import { CommentsExtended } from "./paragraph/run/comments-extended";
+import { CommentsExtended, CommentsIds } from "./paragraph/run/comments-extended";
 import { Relationships } from "./relationships";
 import { Settings } from "./settings";
 import { Styles } from "./styles";
 import { ExternalStylesFactory } from "./styles/external-styles-factory";
-import { DefaultStylesFactory } from "./styles/factory";
+import { DefaultStylesFactory, createDefaultStyles } from "./styles/factory";
+import { Theme } from "./theme";
+import type { XmlComponent } from "./xml-components";
 
 /**
  * Options for a document section.
@@ -68,6 +75,33 @@ export type ISectionOptions = {
     readonly properties?: ISectionPropertiesOptions;
     /** Array of content elements (paragraphs, tables, etc.) for this section. */
     readonly children: readonly FileChild[];
+};
+
+// The first bytes of a compound file, the format of a VBA project
+const COMPOUND_FILE_SIGNATURE = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
+
+/**
+ * A document's macros, as the document writes them.
+ */
+type FileMacros = {
+    /** The VBA project (word/vbaProject.bin) */
+    readonly project: Uint8Array;
+    /** The events of the document the project handles (word/vbaData.xml), if it handles any */
+    readonly events?: XmlComponent;
+    /** The project's relationships (word/_rels/vbaProject.bin.rels), to its events */
+    readonly relationships: Relationships;
+};
+
+/**
+ * A document's sources, as the document writes them.
+ */
+type FileBibliography = {
+    /** The sources (customXml/item1.xml) */
+    readonly sources: XmlComponent;
+    /** The properties of their part (customXml/itemProps1.xml) */
+    readonly properties: XmlComponent;
+    /** Their part's relationships (customXml/_rels/item1.xml.rels), to its properties */
+    readonly relationships: Relationships;
 };
 
 /**
@@ -145,13 +179,10 @@ export type ISectionOptions = {
  * ```
  */
 export class File {
-    // eslint-disable-next-line functional/prefer-readonly-type
     private currentRelationshipId: number = 1;
 
     private readonly documentWrapper: DocumentWrapper;
-    // eslint-disable-next-line functional/prefer-readonly-type
     private readonly headers: IDocumentHeader[] = [];
-    // eslint-disable-next-line functional/prefer-readonly-type
     private readonly footers: IDocumentFooter[] = [];
     private readonly coreProperties: CoreProperties;
     private readonly numbering: Numbering;
@@ -167,9 +198,33 @@ export class File {
     private readonly comments: Comments;
     /** Extended comment data for reply threading and resolved state (word/commentsExtended.xml). */
     private readonly commentsExtended?: CommentsExtended;
+    /** Durable comment id mapping (word/commentsIds.xml). */
+    private readonly commentsIds?: CommentsIds;
     private readonly fontWrapper: FontWrapper;
+    private readonly theme: Theme;
+    private readonly packageParts: PackageParts;
+    private readonly macros?: FileMacros;
+    private readonly bibliography?: FileBibliography;
 
     public constructor(options: IPropertiesOptions) {
+        if (options.macros !== undefined) {
+            const { project, events = [] } = options.macros;
+            const bytes = project instanceof Uint8Array ? project : new Uint8Array(project);
+            // Every VBA project is a compound file, which starts with this signature. The .docm itself, a zip, is the
+            // likeliest mistake
+            if (!COMPOUND_FILE_SIGNATURE.every((byte, index) => bytes[index] === byte)) {
+                throw new Error(
+                    "macros.project isn't a VBA project. Use createMacros from docx/macros, or the word/vbaProject.bin in a .docm rather than the .docm itself",
+                );
+            }
+            // The events are in their own part, which the project's relationships point to
+            const relationships = new Relationships();
+            if (events.length > 0) {
+                relationships.addRelationship(1, "http://schemas.microsoft.com/office/2006/relationships/wordVbaData", "vbaData.xml");
+            }
+            this.macros = { project: bytes, events: events.length > 0 ? createMacroEvents(events) : undefined, relationships };
+        }
+
         this.coreProperties = new CoreProperties({
             ...options,
             creator: options.creator ?? "Un-named",
@@ -177,27 +232,55 @@ export class File {
             lastModifiedBy: options.lastModifiedBy ?? "Un-named",
         });
 
-        this.numbering = new Numbering(options.numbering ? options.numbering : { config: [] });
+        this.numbering = new Numbering(options.numbering ? options.numbering : { config: [] }, options.externalNumbering);
 
         this.comments = new Comments(options.comments ?? { children: [] });
         // Build commentsExtended.xml when comments use reply threading (parentId)
         if (this.comments.ThreadData) {
             this.commentsExtended = new CommentsExtended(this.comments.ThreadData);
         }
+        // Build commentsIds.xml when comments carry a durableId
+        if (this.comments.CommentIdsData) {
+            this.commentsIds = new CommentsIds(this.comments.CommentIdsData);
+        }
         this.fileRelationships = new Relationships();
         this.customProperties = new CustomProperties(options.customProperties ?? []);
         this.appProperties = new AppProperties();
         this.footnotesWrapper = new FootnotesWrapper();
         this.endnotesWrapper = new EndnotesWrapper();
-        this.contentTypes = new ContentTypes();
-        this.documentWrapper = new DocumentWrapper({ background: options.background });
+        this.contentTypes = new ContentTypes({ macros: this.macros !== undefined });
+        if (this.macros?.events !== undefined) {
+            this.contentTypes.addOverride("application/vnd.ms-word.vbaData+xml", "/word/vbaData.xml");
+        }
+        if (options.bibliography !== undefined) {
+            const relationships = new Relationships();
+            relationships.addRelationship(
+                1,
+                "http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXmlProps",
+                "itemProps1.xml",
+            );
+            this.bibliography = {
+                sources: options.bibliography.sources,
+                properties: createSourcesProperties(`{${uniqueUuid().toUpperCase()}}`),
+                relationships,
+            };
+            this.contentTypes.addOverride(
+                "application/vnd.openxmlformats-officedocument.customXmlProperties+xml",
+                "/customXml/itemProps1.xml",
+            );
+        }
+        this.packageParts = new PackageParts(this.contentTypes);
+        this.documentWrapper = new DocumentWrapper({ background: options.background, pageNumbers: options.pageNumbers });
         this.settings = new Settings({
             compatibilityModeVersion: options.compatabilityModeVersion,
             compatibility: options.compatibility,
             evenAndOddHeaders: options.evenAndOddHeaderAndFooters ? true : false,
             trackRevisions: options.features?.trackRevisions,
             updateFields: options.features?.updateFields,
+            embedFonts: options.fonts?.length ? true : undefined,
             defaultTabStop: options.defaultTabStop,
+            protection: options.protection,
+            multiplePages: options.multiplePages,
             hyphenation: {
                 autoHyphenation: options.hyphenation?.autoHyphenation,
                 hyphenationZone: options.hyphenation?.hyphenationZone,
@@ -206,16 +289,32 @@ export class File {
             },
         });
 
-        this.media = new Media();
+        // Images are numbered with the other parts in word/, so an image never takes a part's name, nor a part an image's
+        this.media = new Media((extension) => this.packageParts.takePath("media", "image", extension));
 
         if (options.externalStyles !== undefined) {
-            const defaultFactory = new DefaultStylesFactory();
-            const defaultStyles = defaultFactory.newInstance(options.styles?.default);
+            const given = options.styles?.default ?? {};
+            const defaultStyles = Object.entries(createDefaultStyles(given));
+            const isGiven = ([key]: readonly [string, XmlComponent]): boolean => given[key as keyof typeof given] !== undefined;
             const externalFactory = new ExternalStylesFactory();
             const externalStyles = externalFactory.newInstance(options.externalStyles);
+            // A style replaces an earlier one with its id. So the external styles replace docx's default styles, and the
+            // default styles given in styles.default, then the paragraph and character styles, replace the external ones
+            //
+            // The paragraph and character styles are passed through rather than left to the caller, because this branch
+            // builds its own options for Styles instead of spreading options.styles. Without them, a document that
+            // combines a Word template's styles with its own named styles silently loses the named ones, and paragraphs
+            // that reference them fall back to Normal. Styles writes them after every imported style, so they win over
+            // an external or default style with their id, the same precedence they have without externalStyles
             this.styles = new Styles({
                 ...externalStyles,
-                importedStyles: [...defaultStyles.importedStyles!, ...externalStyles.importedStyles!],
+                paragraphStyles: options.styles?.paragraphStyles,
+                characterStyles: options.styles?.characterStyles,
+                importedStyles: [
+                    ...defaultStyles.filter((entry) => !isGiven(entry)).map(([, style]) => style),
+                    ...externalStyles.importedStyles!,
+                    ...defaultStyles.filter(isGiven).map(([, style]) => style),
+                ],
             });
         } else if (options.styles) {
             const stylesFactory = new DefaultStylesFactory();
@@ -250,6 +349,31 @@ export class File {
         }
 
         this.fontWrapper = new FontWrapper(options.fonts ?? []);
+
+        this.theme = new Theme(options.theme);
+        // After the headers and footers, so their relationships keep the ids they had before documents had a theme
+        this.documentWrapper.Relationships.addRelationship(
+            // eslint-disable-next-line functional/immutable-data
+            this.currentRelationshipId++,
+            "http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme",
+            "theme/theme1.xml",
+        );
+        if (this.macros !== undefined) {
+            this.documentWrapper.Relationships.addRelationship(
+                // eslint-disable-next-line functional/immutable-data
+                this.currentRelationshipId++,
+                "http://schemas.microsoft.com/office/2006/relationships/vbaProject",
+                "vbaProject.bin",
+            );
+        }
+        if (this.bibliography !== undefined) {
+            this.documentWrapper.Relationships.addRelationship(
+                // eslint-disable-next-line functional/immutable-data
+                this.currentRelationshipId++,
+                "http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXml",
+                "../customXml/item1.xml",
+            );
+        }
     }
 
     private addSection({ headers = {}, footers = {}, children, properties }: ISectionOptions): void {
@@ -376,12 +500,16 @@ export class File {
             "http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings",
             "settings.xml",
         );
-        this.documentWrapper.Relationships.addRelationship(
-            // eslint-disable-next-line functional/immutable-data
-            this.currentRelationshipId++,
-            "http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments",
-            "comments.xml",
-        );
+        // Only when there are comments: Google Drive won't open a document with an empty comments part
+        if (!this.comments.IsEmpty) {
+            this.documentWrapper.Relationships.addRelationship(
+                // eslint-disable-next-line functional/immutable-data
+                this.currentRelationshipId++,
+                "http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments",
+                "comments.xml",
+            );
+            this.contentTypes.addComments();
+        }
 
         if (this.commentsExtended) {
             this.documentWrapper.Relationships.addRelationship(
@@ -391,6 +519,16 @@ export class File {
                 "commentsExtended.xml",
             );
             this.contentTypes.addCommentsExtended();
+        }
+
+        if (this.commentsIds) {
+            this.documentWrapper.Relationships.addRelationship(
+                // eslint-disable-next-line functional/immutable-data
+                this.currentRelationshipId++,
+                "http://schemas.microsoft.com/office/2016/09/relationships/commentsIds",
+                "commentsIds.xml",
+            );
+            this.contentTypes.addCommentsIds();
         }
     }
 
@@ -459,7 +597,38 @@ export class File {
         return this.commentsExtended;
     }
 
+    /** Durable comment id part. Undefined when no comment carries a durableId. */
+    public get CommentsIds(): CommentsIds | undefined {
+        return this.commentsIds;
+    }
+
     public get FontTable(): FontWrapper {
         return this.fontWrapper;
+    }
+
+    /** The document's theme (word/theme/theme1.xml). */
+    public get Theme(): Theme {
+        return this.theme;
+    }
+
+    /** The parts that drawings, such as charts, add to the package when it is written. */
+    public get PackageParts(): PackageParts {
+        return this.packageParts;
+    }
+
+    /**
+     * The document's macros, when it has any: its VBA project (word/vbaProject.bin), the events of the document it
+     * handles (word/vbaData.xml), and the project's relationships, to the events.
+     */
+    public get Macros(): FileMacros | undefined {
+        return this.macros;
+    }
+
+    /**
+     * The document's sources, when it has a bibliography: the part they're in (customXml/item1.xml), its properties
+     * (customXml/itemProps1.xml), and its relationships, to its properties.
+     */
+    public get Bibliography(): FileBibliography | undefined {
+        return this.bibliography;
     }
 }

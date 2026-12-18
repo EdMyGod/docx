@@ -10,7 +10,7 @@
  */
 import type { FootnoteReferenceRun } from "@file/footnotes/footnote/run/reference-run";
 import type { FieldInstruction } from "@file/table-of-contents/field-instruction";
-import { XmlComponent } from "@file/xml-components";
+import { type BaseXmlComponent, XmlComponent, elementOf } from "@file/xml-components";
 
 import { createBreak } from "./break";
 import type {
@@ -133,6 +133,22 @@ export const PageNumber = {
     CURRENT_SECTION: "SECTION",
 } as const;
 
+/** The parts of the field a page number child shows, in order, or undefined when the child is text */
+const pageNumberFieldOf = (child: string): readonly XmlComponent[] | undefined => {
+    switch (child) {
+        case PageNumber.CURRENT:
+            return [createBegin(), new Page(), createSeparate(), createEnd()];
+        case PageNumber.TOTAL_PAGES:
+            return [createBegin(), new NumberOfPages(), createSeparate(), createEnd()];
+        case PageNumber.TOTAL_PAGES_IN_SECTION:
+            return [createBegin(), new NumberOfPagesSection(), createSeparate(), createEnd()];
+        case PageNumber.CURRENT_SECTION:
+            return [createBegin(), new CurrentSection(), createSeparate(), createEnd()];
+        default:
+            return undefined;
+    }
+};
+
 /**
  * Represents a run of text with uniform formatting in a WordprocessingML document.
  *
@@ -168,6 +184,9 @@ export const PageNumber = {
  */
 export class Run extends XmlComponent {
     protected readonly properties: RunProperties;
+    // A run given in the children, such as a FootnoteReferenceRun, or the runs of a page number field, then the run of
+    // the children after it
+    private readonly following: readonly Run[] = [];
 
     public constructor(options: IRunOptions) {
         super("w:r");
@@ -181,37 +200,41 @@ export class Run extends XmlComponent {
         }
 
         if (options.children) {
-            for (const child of options.children) {
+            for (const [index, child] of options.children.entries()) {
+                if (elementOf(child) === "w:r") {
+                    // A run can't be inside another, so this run ends before it, and the children after it go in a run
+                    // with this run's properties. The run is known by its element, so one from another copy of docx is
+                    // split out too, rather than written as a `w:r` inside this one, which Word can't open. Every `Run`
+                    // writes `w:r`, so this copy's runs are split as before
+                    const rest = options.children.slice(index + 1);
+                    this.following = [
+                        child as Run,
+                        ...(rest.length > 0 ? [new Run({ ...options, break: undefined, children: rest })] : []),
+                    ];
+                    break;
+                }
+
                 if (typeof child === "string") {
-                    switch (child) {
-                        case PageNumber.CURRENT:
-                            this.root.push(createBegin());
-                            this.root.push(new Page());
-                            this.root.push(createSeparate());
-                            this.root.push(createEnd());
-                            break;
-                        case PageNumber.TOTAL_PAGES:
-                            this.root.push(createBegin());
-                            this.root.push(new NumberOfPages());
-                            this.root.push(createSeparate());
-                            this.root.push(createEnd());
-                            break;
-                        case PageNumber.TOTAL_PAGES_IN_SECTION:
-                            this.root.push(createBegin());
-                            this.root.push(new NumberOfPagesSection());
-                            this.root.push(createSeparate());
-                            this.root.push(createEnd());
-                            break;
-                        case PageNumber.CURRENT_SECTION:
-                            this.root.push(createBegin());
-                            this.root.push(new CurrentSection());
-                            this.root.push(createSeparate());
-                            this.root.push(createEnd());
-                            break;
-                        default:
-                            this.root.push(new Text(child));
-                            break;
+                    const field = pageNumberFieldOf(child);
+                    if (field) {
+                        // Each part of the field is written in a run of its own with this run's properties, as Word
+                        // writes fields. LibreOffice doesn't format a field in a run with other content by the run's
+                        // properties, nor the text after it, so a page number in a run's font was drawn in the default
+                        // one. The field begins this run when it is the first thing in it, and the children after it go
+                        // in a run with this run's properties
+                        const rest = options.children.slice(index + 1);
+                        const runOf = (children: NonNullable<IRunOptions["children"]>): Run =>
+                            new Run({ ...options, break: undefined, children });
+                        const beginsHere = this.root.length === 1;
+                        if (beginsHere) {
+                            this.root.push(field[0]);
+                        }
+                        const parts = beginsHere ? field.slice(1) : field;
+                        this.following = [...parts.map((part) => runOf([part])), ...(rest.length > 0 ? [runOf(rest)] : [])];
+                        break;
                     }
+
+                    this.root.push(new Text(child));
                     continue;
                 }
 
@@ -220,5 +243,10 @@ export class Run extends XmlComponent {
         } else if (options.text !== undefined) {
             this.root.push(new Text(options.text));
         }
+    }
+
+    public get writtenAs(): readonly BaseXmlComponent[] | undefined {
+        // This run, then the ones after it, each written as it would be on its own
+        return this.following.length > 0 ? [this, ...this.following.flatMap((run) => run.writtenAs ?? run)] : undefined;
     }
 }

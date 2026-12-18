@@ -30,7 +30,11 @@ import { createOverride } from "./override/override";
  * ```
  */
 export class ContentTypes extends XmlComponent {
-    public constructor() {
+    /**
+     * @param options.macros - Whether the document has VBA macros, which makes its main part a macro-enabled document
+     * and adds the VBA project (word/vbaProject.bin)
+     */
+    public constructor({ macros = false }: { readonly macros?: boolean } = {}) {
         super("Types");
 
         this.root.push(
@@ -50,7 +54,12 @@ export class ContentTypes extends XmlComponent {
         this.root.push(createDefault("application/vnd.openxmlformats-officedocument.obfuscatedFont", "odttf"));
 
         this.root.push(
-            createOverride("application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml", "/word/document.xml"),
+            createOverride(
+                macros
+                    ? "application/vnd.ms-word.document.macroEnabled.main+xml"
+                    : "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml",
+                "/word/document.xml",
+            ),
         );
 
         this.root.push(createOverride("application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml", "/word/styles.xml"));
@@ -65,10 +74,21 @@ export class ContentTypes extends XmlComponent {
         );
         this.root.push(createOverride("application/vnd.openxmlformats-officedocument.wordprocessingml.endnotes+xml", "/word/endnotes.xml"));
         this.root.push(createOverride("application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml", "/word/settings.xml"));
-        this.root.push(createOverride("application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml", "/word/comments.xml"));
         this.root.push(
             createOverride("application/vnd.openxmlformats-officedocument.wordprocessingml.fontTable+xml", "/word/fontTable.xml"),
         );
+        this.root.push(createOverride("application/vnd.openxmlformats-officedocument.theme+xml", "/word/theme/theme1.xml"));
+
+        if (macros) {
+            this.root.push(createOverride("application/vnd.ms-office.vbaProject", "/word/vbaProject.bin"));
+        }
+    }
+
+    /**
+     * Registers the comments part in the content types.
+     */
+    public addComments(): void {
+        this.root.push(createOverride("application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml", "/word/comments.xml"));
     }
 
     /**
@@ -84,6 +104,15 @@ export class ContentTypes extends XmlComponent {
     }
 
     /**
+     * Registers the commentsIds part in the content types.
+     */
+    public addCommentsIds(): void {
+        this.root.push(
+            createOverride("application/vnd.openxmlformats-officedocument.wordprocessingml.commentsIds+xml", "/word/commentsIds.xml"),
+        );
+    }
+
+    /**
      * Registers a footer part in the content types.
      *
      * @param index - Footer index number (e.g., 1 for footer1.xml)
@@ -92,6 +121,16 @@ export class ContentTypes extends XmlComponent {
         this.root.push(
             createOverride("application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml", `/word/footer${index}.xml`),
         );
+    }
+
+    /**
+     * Registers a part by its name, such as a chart or an embedded workbook that a drawing adds to the package.
+     *
+     * @param contentType - The part's content type
+     * @param partName - The part's name, from the root of the package, such as "/word/charts/chart1.xml"
+     */
+    public addOverride(contentType: string, partName: string): void {
+        this.root.push(createOverride(contentType, partName));
     }
 
     /**

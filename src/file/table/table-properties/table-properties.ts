@@ -44,16 +44,23 @@
  * @module
  */
 import { ChangeAttributes, type IChangedAttributesProperties } from "@file/track-revision/track-revision";
-import { IgnoreIfEmptyXmlComponent, OnOffElement, StringValueElement, XmlComponent } from "@file/xml-components";
+import { BuilderElement, IgnoreIfEmptyXmlComponent, StringValueElement, XmlComponent } from "@file/xml-components";
 
-import { type AlignmentType, createAlignment } from "../../paragraph";
+import { AlignmentType, createAlignment } from "../../paragraph";
 import { type IShadingAttributesProperties, createShading } from "../../shading";
+import { createOnOffOnlyElement } from "../on-off-only-element";
+import { type ITableCellSpacingProperties, createTableCellSpacing } from "../table-cell-spacing";
 import { type ITableWidthProperties, createTableWidthElement } from "../table-width";
 import { type ITableBordersOptions, TableBorders } from "./table-borders";
 import { type ITableCellMarginOptions, createTableCellMargin } from "./table-cell-margin";
-import { type ITableFloatOptions, createTableFloatProperties } from "./table-float-properties";
+import {
+    type ITableFloatOptions,
+    type OverlapType,
+    RelativeHorizontalPosition,
+    RelativeVerticalPosition,
+    createTableFloatProperties,
+} from "./table-float-properties";
 import { type TableLayoutType, createTableLayout } from "./table-layout";
-import { type ITableCellSpacingProperties, createTableCellSpacing } from "../table-cell-spacing";
 import { type ITableLookOptions, createTableLook } from "./table-look";
 
 export type ITablePropertiesOptionsBase = {
@@ -72,6 +79,27 @@ export type ITablePropertiesOptionsBase = {
 };
 
 export type ITablePropertiesChangeOptions = ITablePropertiesOptions & IChangedAttributesProperties;
+
+// <xsd:complexType name="CT_TblOverlap">
+//   <xsd:attribute name="val" type="ST_TblOverlap" use="required"/>
+// </xsd:complexType>
+const createTableOverlap = (overlap: (typeof OverlapType)[keyof typeof OverlapType]): XmlComponent =>
+    new BuilderElement<{ readonly val: (typeof OverlapType)[keyof typeof OverlapType] }>({
+        name: "w:tblOverlap",
+        attributes: {
+            val: { key: "w:val", value: overlap },
+        },
+    });
+
+// How a table in line with the text is lined up across the column, by where it asks to be lined up as a floating table,
+// as Word's row alignment reports a floating table's left, center and right
+const INLINE_ALIGNMENTS: Partial<
+    Record<(typeof RelativeHorizontalPosition)[keyof typeof RelativeHorizontalPosition], (typeof AlignmentType)[keyof typeof AlignmentType]>
+> = {
+    [RelativeHorizontalPosition.LEFT]: AlignmentType.LEFT,
+    [RelativeHorizontalPosition.CENTER]: AlignmentType.CENTER,
+    [RelativeHorizontalPosition.RIGHT]: AlignmentType.RIGHT,
+};
 
 /**
  * Options for configuring table properties.
@@ -99,20 +127,37 @@ export class TableProperties extends IgnoreIfEmptyXmlComponent {
             this.root.push(new StringValueElement("w:tblStyle", options.style));
         }
 
-        if (options.float) {
-            this.root.push(createTableFloatProperties(options.float));
+        // Word places a table lined up inline down the page (w:tblpYSpec="inline") at the top of the paragraph after it,
+        // with text beside it, so such a table is written in line with the text, as Word writes one with no text wrapping
+        const inline = options.float?.relativeVerticalPosition === RelativeVerticalPosition.INLINE;
+        const float = inline ? undefined : options.float;
+
+        if (float) {
+            this.root.push(createTableFloatProperties(float));
+        }
+
+        // w:tblOverlap goes beside w:tblpPr, which can't have children
+        if (float?.overlap) {
+            this.root.push(createTableOverlap(float.overlap));
         }
 
         if (options.visuallyRightToLeft !== undefined) {
-            this.root.push(new OnOffElement("w:bidiVisual", options.visuallyRightToLeft));
+            this.root.push(createOnOffOnlyElement("w:bidiVisual", options.visuallyRightToLeft));
         }
 
         if (options.width) {
             this.root.push(createTableWidthElement("w:tblW", options.width));
         }
 
-        if (options.alignment) {
-            this.root.push(createAlignment(options.alignment));
+        const alignment =
+            options.alignment ??
+            (inline && options.float?.relativeHorizontalPosition ? INLINE_ALIGNMENTS[options.float.relativeHorizontalPosition] : undefined);
+        if (alignment) {
+            this.root.push(createAlignment(alignment));
+        }
+
+        if (options.cellSpacing) {
+            this.root.push(createTableCellSpacing(options.cellSpacing));
         }
 
         if (options.indent) {
@@ -120,7 +165,8 @@ export class TableProperties extends IgnoreIfEmptyXmlComponent {
         }
 
         if (options.borders) {
-            this.root.push(new TableBorders(options.borders));
+            // A table with a style takes the sides it isn't given from the style
+            this.root.push(new TableBorders(options.borders, { fillMissingSides: !options.style }));
         }
 
         if (options.shading) {
@@ -140,10 +186,6 @@ export class TableProperties extends IgnoreIfEmptyXmlComponent {
 
         if (options.tableLook) {
             this.root.push(createTableLook(options.tableLook));
-        }
-
-        if (options.cellSpacing) {
-            this.root.push(createTableCellSpacing(options.cellSpacing));
         }
 
         if (options.revision) {

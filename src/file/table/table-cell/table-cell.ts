@@ -5,10 +5,13 @@
  *
  * @module
  */
+import type { IBorderOptions } from "@file/border";
 import { Paragraph } from "@file/paragraph";
-import { type IContext, type IXmlableObject, XmlComponent } from "@file/xml-components";
+import type { IShadingAttributesProperties } from "@file/shading";
+import { type IContext, type IXmlableObject, XmlComponent, elementOf } from "@file/xml-components";
 
 import type { Table } from "../table";
+import type { ITableCellBorders } from "./table-cell-components";
 import { type ITableCellPropertiesOptions, TableCellProperties } from "./table-cell-properties";
 
 /**
@@ -20,6 +23,16 @@ export type ITableCellOptions = {
     /** Array of Paragraph or nested Table elements that make up the cell content */
     readonly children: readonly (Paragraph | Table)[];
 } & ITableCellPropertiesOptions;
+
+/**
+ * Borders and shading with hex colors, as a cell's options had them before they took colors of the document's theme.
+ *
+ * @inline
+ */
+type WithHexColors<T> = Omit<T, "borders" | "shading"> & {
+    readonly borders?: { readonly [Side in keyof ITableCellBorders]: Omit<IBorderOptions, "color"> & { readonly color?: string } };
+    readonly shading?: Omit<IShadingAttributesProperties, "color" | "fill"> & { readonly fill?: string; readonly color?: string };
+};
 
 /**
  * Represents a table cell in a WordprocessingML document.
@@ -52,19 +65,45 @@ export type ITableCellOptions = {
  * ```
  */
 export class TableCell extends XmlComponent {
-    public constructor(public readonly options: ITableCellOptions) {
-        super("w:tc");
+    /**
+     * The options the cell was created with.
+     *
+     * Its borders and shading are declared with hex colors, as they were before they took colors of the document's
+     * theme, so that code reading them still compiles. A cell given a theme color has it here as it was given.
+     */
+    public readonly options: WithHexColors<Omit<ITableCellOptions, "revision">> & {
+        readonly revision?: WithHexColors<NonNullable<ITableCellOptions["revision"]>>;
+    };
 
-        this.root.push(new TableCellProperties(options));
+    private readonly properties: TableCellProperties;
+
+    public constructor(options: ITableCellOptions) {
+        super("w:tc");
+        // Declared with the types it had before theme colors, which a minor release can't change
+        this.options = options as TableCell["options"];
+
+        this.properties = new TableCellProperties(options);
+        this.root.push(this.properties);
 
         for (const child of options.children) {
             this.root.push(child);
         }
     }
 
+    /**
+     * Gives the cell, unless it has a width of its own, the width of the table's columns it spans, in twips.
+     *
+     * @internal
+     */
+    public setColumnWidth(twips: number): void {
+        this.properties.setColumnWidth(twips);
+    }
+
     public prepForXml(context: IContext): IXmlableObject | undefined {
-        // Cells must end with a paragraph
-        if (!(this.root[this.root.length - 1] instanceof Paragraph)) {
+        // Cells must end with a paragraph, which may be from another copy of docx. It is known by its element, so a cell
+        // ending with another copy's paragraph isn't given an empty one after it, which shows as a blank line at the
+        // bottom of the cell
+        if (elementOf(this.root[this.root.length - 1]) !== "w:p") {
             this.root.push(new Paragraph({}));
         }
         return super.prepForXml(context);

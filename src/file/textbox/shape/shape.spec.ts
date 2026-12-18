@@ -19,10 +19,10 @@ describe("createShape", () => {
 
         expect(tree).toStrictEqual({
             "v:shape": [
-                { _attr: { id: "test-id", type: "#_x0000_t202", style: "width:10pt" } },
+                { _attr: { id: "test-id", type: "#_x0000_t202", style: "width:10pt;height:1in" } },
                 {
                     "v:textbox": [
-                        { _attr: { insetmode: "auto", style: "mso-fit-shape-to-text:t;" } },
+                        { _attr: { style: "mso-fit-shape-to-text:t;" } },
                         {
                             "w:txbxContent": [
                                 { "w:p": [{ "w:r": [{ "w:t": [{ _attr: { "xml:space": "preserve" } }, "test-content"] }] }] },
@@ -34,7 +34,7 @@ describe("createShape", () => {
         });
     });
 
-    it("should create default styles", () => {
+    it("should write no style when given none, as a height alone doesn't change how the box is drawn", () => {
         const tree = new Formatter().format(
             createShape({
                 id: "test-id",
@@ -46,7 +46,7 @@ describe("createShape", () => {
                 { _attr: { id: "test-id", type: "#_x0000_t202" } },
                 {
                     "v:textbox": [
-                        { _attr: { insetmode: "auto", style: "mso-fit-shape-to-text:t;" } },
+                        { _attr: { style: "mso-fit-shape-to-text:t;" } },
                         {
                             "w:txbxContent": {},
                         },
@@ -54,5 +54,19 @@ describe("createShape", () => {
                 },
             ],
         });
+    });
+
+    it("should write a height of auto as 1in, which Word, WPS Office, LibreOffice and Pages resize to fit the text", () => {
+        const tree = new Formatter().format(createShape({ id: "test-id", style: { width: "200pt", height: "auto", zIndex: "auto" } }));
+
+        expect(tree["v:shape"][0]).toStrictEqual({
+            _attr: { id: "test-id", type: "#_x0000_t202", style: "width:200pt;height:1in;z-index:auto" },
+        });
+    });
+
+    it("should keep a height that is given", () => {
+        const tree = new Formatter().format(createShape({ id: "test-id", style: { width: "200pt", height: "50pt" } }));
+
+        expect(tree["v:shape"][0]).toStrictEqual({ _attr: { id: "test-id", type: "#_x0000_t202", style: "width:200pt;height:50pt" } });
     });
 });

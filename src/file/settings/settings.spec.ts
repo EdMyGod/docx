@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { Formatter } from "@export/formatter";
 
-import { Settings } from "./settings";
+import { type ISettingsOptions, Settings } from "./settings";
 
 describe("Settings", () => {
     describe("#constructor", () => {
@@ -35,7 +35,7 @@ describe("Settings", () => {
             expect(Object.keys(tree)).has.length(1);
             expect(tree["w:settings"]).to.be.an("array");
 
-            const compat = tree["w:settings"][2];
+            const compat = tree["w:settings"][3];
             expect(compat).to.be.an("object").with.keys("w:compat");
             expect(compat["w:compat"]).to.deep.include({
                 "w:compatSetting": {
@@ -45,6 +45,17 @@ describe("Settings", () => {
                         "w:name": "compatibilityMode",
                     },
                 },
+            });
+        });
+
+        it("should add embedTrueTypeFonts setting", () => {
+            const settings = new Settings({
+                embedFonts: true,
+            });
+
+            const tree = new Formatter().format(settings);
+            expect(tree["w:settings"]).to.deep.include({
+                "w:embedTrueTypeFonts": {},
             });
         });
 
@@ -60,6 +71,53 @@ describe("Settings", () => {
             expect(tree["w:settings"]).to.deep.include({
                 "w:trackRevisions": {},
             });
+        });
+
+        it("should protect the document", () => {
+            const settings = new Settings({
+                protection: { type: "comments" },
+            });
+
+            const tree = new Formatter().format(settings);
+            expect(tree["w:settings"]).to.deep.include({
+                "w:documentProtection": { _attr: { "w:edit": "comments", "w:enforcement": true } },
+            });
+        });
+
+        it("should write each choice of Word's Multiple pages as its setting, and nothing for Normal", () => {
+            const elementsOf = (settings: Settings): readonly string[] =>
+                (new Formatter().format(settings)["w:settings"] as readonly Record<string, unknown>[]).map(
+                    (child) => Object.keys(child)[0],
+                );
+            const without = elementsOf(new Settings({}));
+
+            expect(elementsOf(new Settings({ multiplePages: { type: "normal" } }))).to.deep.equal(without);
+            expect(new Formatter().format(new Settings({ multiplePages: { type: "mirrorMargins" } }))["w:settings"]).to.deep.include({
+                "w:mirrorMargins": {},
+            });
+            expect(new Formatter().format(new Settings({ multiplePages: { type: "twoPagesPerSheet" } }))["w:settings"]).to.deep.include({
+                "w:printTwoOnOne": {},
+            });
+            const bookFold = new Formatter().format(new Settings({ multiplePages: { type: "bookFold", sheetsPerBooklet: 8 } }))[
+                "w:settings"
+            ];
+            expect(bookFold).to.deep.include({ "w:bookFoldPrinting": {} });
+            expect(bookFold).to.deep.include({ "w:bookFoldPrintingSheets": { _attr: { "w:val": 8 } } });
+            expect(new Formatter().format(new Settings({ multiplePages: { type: "reverseBookFold" } }))["w:settings"]).to.deep.include({
+                "w:bookFoldRevPrinting": {},
+            });
+        });
+
+        it("should leave out the number of pages in each booklet, and all the pages are in one, unless it is given", () => {
+            const elements = (
+                new Formatter().format(new Settings({ multiplePages: { type: "bookFold" } }))["w:settings"] as readonly Record<
+                    string,
+                    unknown
+                >[]
+            ).map((child) => Object.keys(child)[0]);
+
+            expect(elements).to.include("w:bookFoldPrinting");
+            expect(elements).to.not.include("w:bookFoldPrintingSheets");
         });
 
         it("should add compatibility setting with default compatability version", () => {
@@ -109,6 +167,17 @@ describe("Settings", () => {
                         },
                     },
                 ],
+            });
+        });
+
+        it("should write a half-inch defaultTabStop when none is given, as Pages puts no tab stops without one", () => {
+            const tree = new Formatter().format(new Settings({}));
+            expect(tree["w:settings"]).to.deep.include({
+                "w:defaultTabStop": {
+                    _attr: {
+                        "w:val": 720,
+                    },
+                },
             });
         });
 
@@ -195,6 +264,93 @@ describe("Settings", () => {
                     },
                 },
             });
+        });
+
+        it("should write every setting in the schema's order, whatever order the options are given in", () => {
+            const settings = new Settings({
+                updateFields: true,
+                evenAndOddHeaders: true,
+                hyphenation: {
+                    doNotHyphenateCaps: true,
+                    hyphenationZone: 200,
+                    consecutiveHyphenLimit: 3,
+                    autoHyphenation: true,
+                },
+                defaultTabStop: 100,
+                protection: { type: "readOnly" },
+                trackRevisions: true,
+                embedFonts: true,
+            });
+
+            const tree = new Formatter().format(settings);
+            const elements = (tree["w:settings"] as readonly Record<string, unknown>[]).map((child) => Object.keys(child)[0]);
+            expect(elements).to.deep.equal([
+                "_attr",
+                "w:displayBackgroundShape",
+                "w:embedTrueTypeFonts",
+                "w:trackRevisions",
+                "w:documentProtection",
+                "w:defaultTabStop",
+                "w:autoHyphenation",
+                "w:consecutiveHyphenLimit",
+                "w:hyphenationZone",
+                "w:doNotHyphenateCaps",
+                "w:evenAndOddHeaders",
+                "w:updateFields",
+                "w:compat",
+            ]);
+        });
+
+        it("should write the Multiple pages settings at their places in the schema's order", () => {
+            const elementsOf = (multiplePages: ISettingsOptions["multiplePages"]): readonly string[] =>
+                (
+                    new Formatter().format(
+                        new Settings({
+                            multiplePages,
+                            embedFonts: true,
+                            trackRevisions: true,
+                            evenAndOddHeaders: true,
+                            updateFields: true,
+                        }),
+                    )["w:settings"] as readonly Record<string, unknown>[]
+                )
+                    .map((child) => Object.keys(child)[0])
+                    .filter((name) => name !== "_attr" && name !== "w:displayBackgroundShape" && name !== "w:defaultTabStop");
+
+            expect(elementsOf({ type: "mirrorMargins" })).to.deep.equal([
+                "w:embedTrueTypeFonts",
+                "w:mirrorMargins",
+                "w:trackRevisions",
+                "w:evenAndOddHeaders",
+                "w:updateFields",
+                "w:compat",
+            ]);
+            expect(elementsOf({ type: "bookFold", sheetsPerBooklet: 4 })).to.deep.equal([
+                "w:embedTrueTypeFonts",
+                "w:trackRevisions",
+                "w:evenAndOddHeaders",
+                "w:bookFoldPrinting",
+                "w:bookFoldPrintingSheets",
+                "w:updateFields",
+                "w:compat",
+            ]);
+            expect(elementsOf({ type: "reverseBookFold", sheetsPerBooklet: 4 })).to.deep.equal([
+                "w:embedTrueTypeFonts",
+                "w:trackRevisions",
+                "w:evenAndOddHeaders",
+                "w:bookFoldRevPrinting",
+                "w:bookFoldPrintingSheets",
+                "w:updateFields",
+                "w:compat",
+            ]);
+            expect(elementsOf({ type: "twoPagesPerSheet" })).to.deep.equal([
+                "w:embedTrueTypeFonts",
+                "w:trackRevisions",
+                "w:evenAndOddHeaders",
+                "w:printTwoOnOne",
+                "w:updateFields",
+                "w:compat",
+            ]);
         });
 
         // TODO: Remove when deprecating compatibilityModeVersion

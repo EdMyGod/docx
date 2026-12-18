@@ -13,6 +13,7 @@ import { PageOrientation } from "./properties";
 import { DocumentGridType } from "./properties/doc-grid";
 import { LineNumberRestartFormat } from "./properties/line-number";
 import { PageBorderOffsetFrom } from "./properties/page-borders";
+import { PageNumberSeparator } from "./properties/page-number";
 import { PageTextDirectionType } from "./properties/page-text-direction";
 import { SectionType } from "./properties/section-type";
 import { SectionProperties, sectionMarginDefaults, sectionPageSizeDefaults } from "./section-properties";
@@ -34,6 +35,56 @@ const PAGE_SIZE_DEFAULTS = {
 };
 
 describe("SectionProperties", () => {
+    describe("#AvailableTextWidth", () => {
+        it("is the default page width minus the default margins", () => {
+            expect(new SectionProperties().AvailableTextWidth).to.equal(
+                sectionPageSizeDefaults.WIDTH - sectionMarginDefaults.LEFT - sectionMarginDefaults.RIGHT,
+            );
+        });
+
+        it("subtracts the left and right margins and the gutter", () => {
+            const properties = new SectionProperties({
+                page: { size: { width: 12240, height: 15840 }, margin: { left: 1000, right: 500, gutter: 200 } },
+            });
+
+            expect(properties.AvailableTextWidth).to.equal(12240 - 1000 - 500 - 200);
+        });
+
+        it("uses the page height as the width in landscape orientation", () => {
+            const properties = new SectionProperties({
+                page: { size: { width: 12240, height: 15840, orientation: PageOrientation.LANDSCAPE } },
+            });
+
+            expect(properties.AvailableTextWidth).to.equal(15840 - 1440 - 1440);
+        });
+
+        it("converts universal measures to twips", () => {
+            const properties = new SectionProperties({
+                page: { size: { width: "8.5in", height: "11in" }, margin: { left: "1in", right: "0.5in" } },
+            });
+
+            expect(properties.AvailableTextWidth).to.equal(12240 - 1440 - 720);
+        });
+
+        it("is the width of a single column in a multi-column section", () => {
+            const properties = new SectionProperties({
+                page: { size: { width: 12240, height: 15840 } },
+                column: { count: 2, space: 720 },
+            });
+
+            expect(properties.AvailableTextWidth).to.equal((12240 - 2880 - 720) / 2);
+        });
+
+        it("assumes Word's default column spacing when none is given", () => {
+            const properties = new SectionProperties({
+                page: { size: { width: 12240, height: 15840 } },
+                column: { count: 3 },
+            });
+
+            expect(properties.AvailableTextWidth).to.be.closeTo((12240 - 2880 - 2 * 720) / 3, 1e-9);
+        });
+    });
+
     describe("#constructor()", () => {
         it("should create section properties with options", () => {
             const media = new Media();
@@ -226,6 +277,15 @@ describe("SectionProperties", () => {
             });
         });
 
+        it("should write the heading level of chapter numbers, and an en dash between them and page numbers as enDash", () => {
+            const properties = new SectionProperties({
+                page: { pageNumbers: { chapterHeadingLevel: 2, separator: PageNumberSeparator.EN_DASH } },
+            });
+            const tree = new Formatter().format(properties);
+            const pgNumType = tree["w:sectPr"].find((item: any) => item["w:pgNumType"] !== undefined);
+            expect(pgNumType).to.deep.equal({ "w:pgNumType": { _attr: { "w:chapSep": "enDash", "w:chapStyle": 2 } } });
+        });
+
         it("should create section properties with a page number type by default", () => {
             const properties = new SectionProperties({});
             const tree = new Formatter().format(properties);
@@ -323,6 +383,63 @@ describe("SectionProperties", () => {
             expect(textDirection).to.deep.equal({
                 "w:textDirection": { _attr: { "w:val": "lrTb" } },
             });
+        });
+
+        it("should not write footnote or endnote properties when they are not set", () => {
+            const tree = new Formatter().format(new SectionProperties());
+            const elements = (tree["w:sectPr"] as readonly Record<string, unknown>[]).map((child) => Object.keys(child)[0]);
+
+            expect(elements).not.toContain("w:footnotePr");
+            expect(elements).not.toContain("w:endnotePr");
+        });
+
+        it("should write footnote and endnote properties after the header and footer references and before the section type and page size", () => {
+            const media = new Media();
+            const properties = new SectionProperties({
+                headerWrapperGroup: { default: new HeaderWrapper(media, 100) },
+                footerWrapperGroup: { default: new FooterWrapper(media, 200) },
+                type: SectionType.CONTINUOUS,
+                endnoteProperties: { position: "docEnd", start: 1 },
+                footnoteProperties: {
+                    position: "sectEnd",
+                    numberFormat: { type: NumberFormat.CUSTOM, format: "001" },
+                    restart: "eachSect",
+                },
+            });
+            const tree = new Formatter().format(properties);
+            const elements = (tree["w:sectPr"] as readonly Record<string, unknown>[]).map((child) => Object.keys(child)[0]);
+
+            expect(elements.slice(0, 6)).to.deep.equal([
+                "w:headerReference",
+                "w:footerReference",
+                "w:footnotePr",
+                "w:endnotePr",
+                "w:type",
+                "w:pgSz",
+            ]);
+            expect(tree["w:sectPr"][2]).to.deep.equal({
+                "w:footnotePr": [
+                    { "w:pos": { _attr: { "w:val": "sectEnd" } } },
+                    { "w:numFmt": { _attr: { "w:val": "custom", "w:format": "001" } } },
+                    { "w:numRestart": { _attr: { "w:val": "eachSect" } } },
+                ],
+            });
+            expect(tree["w:sectPr"][3]).to.deep.equal({
+                "w:endnotePr": [{ "w:pos": { _attr: { "w:val": "docEnd" } } }, { "w:numStart": { _attr: { "w:val": 1 } } }],
+            });
+        });
+
+        it("should write the previous section properties last, after the document grid, as the schema requires", () => {
+            const properties = new SectionProperties({
+                revision: {
+                    id: 1,
+                    author: "Firstname Lastname",
+                    date: "123",
+                },
+            });
+            const tree = new Formatter().format(properties);
+            const elements = (tree["w:sectPr"] as readonly Record<string, unknown>[]).map((child) => Object.keys(child)[0]);
+            expect(elements.slice(-2)).to.deep.equal(["w:docGrid", "w:sectPrChange"]);
         });
     });
 });

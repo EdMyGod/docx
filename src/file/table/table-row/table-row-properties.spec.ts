@@ -3,8 +3,8 @@ import { describe, expect, it } from "vitest";
 import { Formatter } from "@export/formatter";
 import { HeightRule } from "@file/table/table-row/table-row-height";
 
-import { TableRowProperties } from "./table-row-properties";
 import { CellSpacingType } from "../table-cell-spacing";
+import { TableRowProperties } from "./table-row-properties";
 
 describe("TableRowProperties", () => {
     describe("#constructor", () => {
@@ -43,6 +43,14 @@ describe("TableRowProperties", () => {
             const rowProperties = new TableRowProperties({ tableHeader: true });
             const tree = new Formatter().format(rowProperties);
             expect(tree).to.deep.equal({ "w:trPr": [{ "w:tblHeader": {} }] });
+        });
+
+        it("writes a row that can split and isn't a header row as off, the only false value Office takes there", () => {
+            const rowProperties = new TableRowProperties({ cantSplit: false, tableHeader: false });
+            const tree = new Formatter().format(rowProperties);
+            expect(tree).to.deep.equal({
+                "w:trPr": [{ "w:cantSplit": { _attr: { "w:val": "off" } } }, { "w:tblHeader": { _attr: { "w:val": "off" } } }],
+            });
         });
 
         it("sets row height exact", () => {
@@ -113,6 +121,44 @@ describe("TableRowProperties", () => {
                             },
                             {
                                 "w:trPr": {},
+                            },
+                        ],
+                    },
+                ],
+            });
+        });
+
+        it("writes a revision's previous cantSplit and tableHeader of false as off", () => {
+            const rowProperties = new TableRowProperties({
+                cantSplit: true,
+                tableHeader: true,
+                revision: {
+                    id: 1,
+                    author: "Firstname Lastname",
+                    date: "123",
+                    cantSplit: false,
+                    tableHeader: false,
+                },
+            });
+            const tree = new Formatter().format(rowProperties);
+            expect(tree).to.deep.equal({
+                "w:trPr": [
+                    { "w:cantSplit": {} },
+                    { "w:tblHeader": {} },
+                    {
+                        "w:trPrChange": [
+                            {
+                                _attr: {
+                                    "w:author": "Firstname Lastname",
+                                    "w:date": "123",
+                                    "w:id": 1,
+                                },
+                            },
+                            {
+                                "w:trPr": [
+                                    { "w:cantSplit": { _attr: { "w:val": "off" } } },
+                                    { "w:tblHeader": { _attr: { "w:val": "off" } } },
+                                ],
                             },
                         ],
                     },

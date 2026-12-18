@@ -7,7 +7,7 @@
  *
  * @module
  */
-import { BaseXmlComponent, type IContext } from "./base";
+import { BaseXmlComponent, type IContext, isXmlComponent } from "./base";
 import type { IXmlableObject } from "./xmlable-object";
 
 /**
@@ -19,6 +19,16 @@ import type { IXmlableObject } from "./xmlable-object";
  * @internal
  */
 export const EMPTY_OBJECT = Object.seal({});
+
+/**
+ * Adds what a child wrote to an element's children, leaving it out when it is undefined.
+ */
+const addChild = (children: IXmlableObject[], written: unknown): void => {
+    if (written !== undefined) {
+        // eslint-disable-next-line functional/immutable-data
+        children.push(written as IXmlableObject);
+    }
+};
 
 /**
  * Base class for all XML components in WordprocessingML documents.
@@ -49,7 +59,7 @@ export abstract class XmlComponent extends BaseXmlComponent {
      * This array forms the content of the XML element. It can contain other
      * XmlComponents, string values (text nodes), or attribute components.
      */
-    // eslint-disable-next-line functional/prefer-readonly-type, @typescript-eslint/no-explicit-any
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     protected root: (BaseXmlComponent | string | any)[];
 
     /**
@@ -91,15 +101,31 @@ export abstract class XmlComponent extends BaseXmlComponent {
         // eslint-disable-next-line functional/immutable-data
         context.stack.push(this);
 
-        // Recursively prepare all children for serialization
-        const children = this.root
-            .map((comp) => {
-                if (comp instanceof BaseXmlComponent) {
-                    return comp.prepForXml(context);
+        // Recursively prepare all children for serialization. A child written as several components, such as a run with
+        // a run in its children, is written as each of them in turn. Built in place, as an element of a document's body
+        // can have thousands of children
+        const children: IXmlableObject[] = [];
+        for (const comp of this.root) {
+            // A component from another copy of docx, such as one a plugin was bundled with, isn't an instance of
+            // this copy's classes. Taken for an object to write as XML, its fields, such as `rootKey`, are written
+            // as elements, and Word can't open the document. So components are known by the method that writes
+            // them, and that method is given this document's context, so it adds its relationships and media here
+            const parts = isXmlComponent(comp) ? comp.writtenAs : undefined;
+            // What a child writes as an array, such as the parts it is written as, is written as each of its items, as
+            // with flatMap
+            const written: unknown = parts
+                ? parts.map((part) => part.prepForXml(context))
+                : isXmlComponent(comp)
+                  ? comp.prepForXml(context)
+                  : comp;
+            if (Array.isArray(written)) {
+                for (const item of written) {
+                    addChild(children, item);
                 }
-                return comp;
-            })
-            .filter((comp) => comp !== undefined); // Exclude undefined
+            } else {
+                addChild(children, written);
+            }
+        }
 
         // Pop this component from the stack
         // eslint-disable-next-line functional/immutable-data
@@ -178,10 +204,6 @@ export abstract class IgnoreIfEmptyXmlComponent extends XmlComponent {
         }
         // Ignore the object if its falsey or is an empty object (would produce
         // an empty XML element if allowed to be included in the output).
-        if (result && (typeof result[this.rootKey] !== "object" || Object.keys(result[this.rootKey]).length)) {
-            return result;
-        }
-
-        return undefined;
+        return result && (typeof result[this.rootKey] !== "object" || Object.keys(result[this.rootKey]).length) ? result : undefined;
     }
 }

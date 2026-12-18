@@ -7,8 +7,14 @@
  *
  * @module
  */
+import type { XmlComponent } from "@file/xml-components";
+import { universalMeasureToTwips } from "@util/values";
+
+import { DocumentAttributes } from "../document/document-attributes";
 import { DocumentDefaults, type IDocumentDefaultsOptions } from "./defaults";
 import {
+    BibliographyStyle,
+    CaptionStyle,
     EndnoteReferenceStyle,
     EndnoteText,
     EndnoteTextChar,
@@ -24,12 +30,15 @@ import {
     HyperlinkStyle,
     type IBaseCharacterStyleOptions,
     type IBaseParagraphStyleOptions,
+    LineNumberStyle,
     ListParagraph,
+    NormalTableStyle,
     StrongStyle,
+    StyleForParagraph,
+    TableOfContentsStyle,
     TitleStyle,
 } from "./style";
 import type { IStylesOptions } from "./styles";
-import { DocumentAttributes } from "../document/document-attributes";
 
 /**
  * Options for configuring default document styles.
@@ -46,10 +55,13 @@ import { DocumentAttributes } from "../document/document-attributes";
  * @property heading6 - Heading 6 paragraph style options
  * @property strong - Strong paragraph style options
  * @property listParagraph - List paragraph style options
+ * @property caption - Caption paragraph style options
+ * @property bibliography - Bibliography paragraph style options
  * @property hyperlink - Hyperlink character style options
  * @property footnoteReference - Footnote reference character style options
  * @property footnoteText - Footnote text paragraph style options
  * @property footnoteTextChar - Footnote text character style options
+ * @property lineNumber - Line number character style options
  */
 export type IDefaultStylesOptions = {
     /** Document-wide default formatting */
@@ -72,6 +84,16 @@ export type IDefaultStylesOptions = {
     readonly strong?: IBaseParagraphStyleOptions;
     /** List paragraph style options */
     readonly listParagraph?: IBaseParagraphStyleOptions;
+    /**
+     * The style of captions (`style: "Caption"`), such as "Table 1" above a table. Options given replace the style's
+     * own, so a `run` replaces its italic, size and color
+     */
+    readonly caption?: IBaseParagraphStyleOptions;
+    /**
+     * The style of the paragraphs of bibliographies, the lists of sources that `Bibliography` from `docx/bibliography`
+     * writes. It has no formatting of its own, as each style of citation, such as APA, indents them itself
+     */
+    readonly bibliography?: IBaseParagraphStyleOptions;
     /** Hyperlink character style options */
     readonly hyperlink?: IBaseCharacterStyleOptions;
     /** Footnote reference character style options */
@@ -83,7 +105,125 @@ export type IDefaultStylesOptions = {
     readonly endnoteReference?: IBaseCharacterStyleOptions;
     readonly endnoteText?: IBaseParagraphStyleOptions;
     readonly endnoteTextChar?: IBaseCharacterStyleOptions;
+    /** The formatting of a section's line numbers (`lineNumbers`), such as their font, size and color */
+    readonly lineNumber?: IBaseCharacterStyleOptions;
 };
+
+/**
+ * How much more Word indents each level of a table of contents than the level above, in twips: the size of the Normal
+ * style's font. docx's Normal has no formatting, so that is the document's default size, or 10 points without one.
+ */
+const tableOfContentsLevelIndentOf = (options: IDefaultStylesOptions): number => {
+    const size = options.document?.run?.size;
+    if (size === undefined) {
+        return 200;
+    }
+    // A number is in half points, so ten times it is in twips
+    return Math.round(typeof size === "number" ? size * 10 : universalMeasureToTwips(size));
+};
+
+/** The styles of the entries at each level of a table of contents, TOC 1 to TOC 9 */
+type TableOfContentsStyles = Readonly<Record<`tableOfContents${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9}`, XmlComponent>>;
+
+/** The styles of the entries at each level of a table of contents, as Word adds them */
+const createTableOfContentsStyles = (levelIndent: number): TableOfContentsStyles => ({
+    tableOfContents1: new TableOfContentsStyle(1, levelIndent),
+    tableOfContents2: new TableOfContentsStyle(2, levelIndent),
+    tableOfContents3: new TableOfContentsStyle(3, levelIndent),
+    tableOfContents4: new TableOfContentsStyle(4, levelIndent),
+    tableOfContents5: new TableOfContentsStyle(5, levelIndent),
+    tableOfContents6: new TableOfContentsStyle(6, levelIndent),
+    tableOfContents7: new TableOfContentsStyle(7, levelIndent),
+    tableOfContents8: new TableOfContentsStyle(8, levelIndent),
+    tableOfContents9: new TableOfContentsStyle(9, levelIndent),
+});
+
+/**
+ * docx's default styles, each under the option of `styles.default` that configures it, and Normal, the default table
+ * style and the TOC 1 to TOC 9 styles.
+ *
+ * @internal
+ */
+export const createDefaultStyles = (
+    options: IDefaultStylesOptions = {},
+): { readonly normal: XmlComponent; readonly normalTable: XmlComponent } & TableOfContentsStyles & {
+        readonly [Key in keyof IDefaultStylesOptions]-?: XmlComponent;
+    } => ({
+    // The style of paragraphs that don't name one, which the headings and others are based on. It has no formatting, so
+    // it changes nothing in Word, which takes Normal as the default paragraph style anyway. A style with its id, such as
+    // one in paragraphStyles or externalStyles, takes its place
+    normal: new StyleForParagraph({ id: "Normal", name: "Normal", quickFormat: true }),
+    // The default style of tables, with the cell margins Word gives the tables it makes. A style with its id, such as
+    // one in externalStyles, takes its place
+    normalTable: new NormalTableStyle(),
+    document: new DocumentDefaults(options.document ?? {}),
+    title: new TitleStyle({
+        run: {
+            size: 56,
+        },
+        ...options.title,
+    }),
+    heading1: new Heading1Style({
+        run: {
+            color: "2E74B5",
+            size: 32,
+        },
+        ...options.heading1,
+    }),
+    heading2: new Heading2Style({
+        run: {
+            color: "2E74B5",
+            size: 26,
+        },
+        ...options.heading2,
+    }),
+    heading3: new Heading3Style({
+        run: {
+            color: "1F4D78",
+            size: 24,
+        },
+        ...options.heading3,
+    }),
+    heading4: new Heading4Style({
+        run: {
+            color: "2E74B5",
+            italics: true,
+        },
+        ...options.heading4,
+    }),
+    heading5: new Heading5Style({
+        run: {
+            color: "2E74B5",
+        },
+        ...options.heading5,
+    }),
+    heading6: new Heading6Style({
+        run: {
+            color: "1F4D78",
+        },
+        ...options.heading6,
+    }),
+    strong: new StrongStyle({
+        run: {
+            bold: true,
+        },
+        ...options.strong,
+    }),
+    listParagraph: new ListParagraph(options.listParagraph || {}),
+    caption: new CaptionStyle(options.caption || {}),
+    bibliography: new BibliographyStyle(options.bibliography || {}),
+    // The styles of the entries of tables of contents, as Word adds them. A style with their id, or a paragraph style with
+    // their name, such as one in paragraphStyles or externalStyles, takes their place
+    ...createTableOfContentsStyles(tableOfContentsLevelIndentOf(options)),
+    hyperlink: new HyperlinkStyle(options.hyperlink || {}),
+    footnoteReference: new FootnoteReferenceStyle(options.footnoteReference || {}),
+    footnoteText: new FootnoteText(options.footnoteText || {}),
+    footnoteTextChar: new FootnoteTextChar(options.footnoteTextChar || {}),
+    endnoteReference: new EndnoteReferenceStyle(options.endnoteReference || {}),
+    endnoteText: new EndnoteText(options.endnoteText || {}),
+    endnoteTextChar: new EndnoteTextChar(options.endnoteTextChar || {}),
+    lineNumber: new LineNumberStyle(options.lineNumber || {}),
+});
 
 /**
  * Factory for creating default document styles.
@@ -110,69 +250,7 @@ export class DefaultStylesFactory {
         const documentAttributes = new DocumentAttributes(["mc", "r", "w", "w14", "w15"], "w14 w15");
         return {
             initialStyles: documentAttributes,
-            importedStyles: [
-                new DocumentDefaults(options.document ?? {}),
-                new TitleStyle({
-                    run: {
-                        size: 56,
-                    },
-                    ...options.title,
-                }),
-                new Heading1Style({
-                    run: {
-                        color: "2E74B5",
-                        size: 32,
-                    },
-                    ...options.heading1,
-                }),
-                new Heading2Style({
-                    run: {
-                        color: "2E74B5",
-                        size: 26,
-                    },
-                    ...options.heading2,
-                }),
-                new Heading3Style({
-                    run: {
-                        color: "1F4D78",
-                        size: 24,
-                    },
-                    ...options.heading3,
-                }),
-                new Heading4Style({
-                    run: {
-                        color: "2E74B5",
-                        italics: true,
-                    },
-                    ...options.heading4,
-                }),
-                new Heading5Style({
-                    run: {
-                        color: "2E74B5",
-                    },
-                    ...options.heading5,
-                }),
-                new Heading6Style({
-                    run: {
-                        color: "1F4D78",
-                    },
-                    ...options.heading6,
-                }),
-                new StrongStyle({
-                    run: {
-                        bold: true,
-                    },
-                    ...options.strong,
-                }),
-                new ListParagraph(options.listParagraph || {}),
-                new HyperlinkStyle(options.hyperlink || {}),
-                new FootnoteReferenceStyle(options.footnoteReference || {}),
-                new FootnoteText(options.footnoteText || {}),
-                new FootnoteTextChar(options.footnoteTextChar || {}),
-                new EndnoteReferenceStyle(options.endnoteReference || {}),
-                new EndnoteText(options.endnoteText || {}),
-                new EndnoteTextChar(options.endnoteTextChar || {}),
-            ],
+            importedStyles: Object.values(createDefaultStyles(options)),
         };
     }
 }

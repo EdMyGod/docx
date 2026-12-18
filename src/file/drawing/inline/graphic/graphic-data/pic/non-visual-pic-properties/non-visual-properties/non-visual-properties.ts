@@ -8,7 +8,6 @@
  *
  * @module
  */
-import { createHyperlinkClick } from "@file/drawing/doc-properties/doc-properties-children";
 import { ConcreteHyperlink } from "@file/paragraph";
 import { type IContext, type IXmlableObject, XmlComponent } from "@file/xml-components";
 
@@ -63,11 +62,15 @@ export class NonVisualProperties extends XmlComponent {
                 continue;
             }
 
-            this.root.push(createHyperlinkClick(element.linkId, false));
+            // The hyperlink picks the relationship, as its own may be missing the fragment it moved to its anchor
+            this.root.push(element.createDrawingClick(context, false));
 
             break;
         }
 
-        return super.prepForXml(context);
+        const result = super.prepForXml(context);
+        // Keep only the attributes, so the element is the same if the document is written again
+        this.root.splice(1);
+        return result;
     }
 }

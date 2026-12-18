@@ -66,7 +66,31 @@ describe("TableCellProperties", () => {
                 },
             });
             const tree = new Formatter().format(properties);
-            expect(tree).to.deep.equal({ "w:tcPr": [{ "w:shd": { _attr: { "w:fill": "ffffff", "w:color": "000000" } } }] });
+            expect(tree).to.deep.equal({
+                "w:tcPr": [{ "w:shd": { _attr: { "w:fill": "ffffff", "w:color": "000000", "w:val": "clear" } } }],
+            });
+        });
+
+        it("writes noWrap when the cell's text doesn't wrap, after its shading and before its margins, as the schema orders them", () => {
+            const properties = new TableCellProperties({
+                margins: { top: 100 },
+                wrapText: false,
+                shading: { fill: "ffffff" },
+            });
+            const tree = new Formatter().format(properties);
+            expect(tree).to.deep.equal({
+                "w:tcPr": [
+                    { "w:shd": { _attr: { "w:fill": "ffffff", "w:val": "clear" } } },
+                    { "w:noWrap": {} },
+                    { "w:tcMar": [{ "w:top": { _attr: { "w:type": "dxa", "w:w": 100 } } }] },
+                ],
+            });
+        });
+
+        it("writes nothing for text that wraps, as Word wraps a cell's text unless it says otherwise", () => {
+            const properties = new TableCellProperties({ wrapText: true, includeIfEmpty: true });
+            const tree = new Formatter().format(properties);
+            expect(tree).to.deep.equal({ "w:tcPr": {} });
         });
 
         it("should set the TableCellBorders", () => {
@@ -171,6 +195,41 @@ describe("TableCellProperties", () => {
                         ],
                     },
                 ],
+            });
+        });
+
+        it("should write a merge revision before the previous cell properties, as the schema wants", () => {
+            const cellProperties = new TableCellProperties({
+                cellMerge: { id: 1, author: "Firstname Lastname", date: "123", verticalMerge: "rest" },
+                revision: { id: 2, author: "Firstname Lastname", date: "123" },
+            });
+            const tree = new Formatter().format(cellProperties);
+            expect(tree).to.deep.equal({
+                "w:tcPr": [
+                    { "w:cellMerge": { _attr: { "w:id": 1, "w:author": "Firstname Lastname", "w:date": "123", "w:vMerge": "rest" } } },
+                    { "w:tcPrChange": [{ _attr: { "w:author": "Firstname Lastname", "w:date": "123", "w:id": 2 } }, { "w:tcPr": {} }] },
+                ],
+            });
+        });
+    });
+
+    describe("#setColumnWidth", () => {
+        it("should put the width of the cell's columns first, replacing one given before", () => {
+            const properties = new TableCellProperties({ columnSpan: 2 });
+            properties.setColumnWidth(1000);
+            properties.setColumnWidth(3000);
+
+            expect(new Formatter().format(properties)).to.deep.equal({
+                "w:tcPr": [{ "w:tcW": { _attr: { "w:type": "dxa", "w:w": 3000 } } }, { "w:gridSpan": { _attr: { "w:val": 2 } } }],
+            });
+        });
+
+        it("should keep the cell's own width", () => {
+            const properties = new TableCellProperties({ width: { size: 50, type: WidthType.PERCENTAGE } });
+            properties.setColumnWidth(3000);
+
+            expect(new Formatter().format(properties)).to.deep.equal({
+                "w:tcPr": [{ "w:tcW": { _attr: { "w:type": "pct", "w:w": 2500 } } }],
             });
         });
     });

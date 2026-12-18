@@ -44,9 +44,7 @@ fs.writeFileSync("document.docx", buffer);
 
 ```ts
 app.get("/download", async (req, res) => {
-    const doc = new Document({
-        /* ... */
-    });
+    const doc = new Document({/* ... */});
     const buffer = await Packer.toBuffer(doc);
 
     res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
@@ -69,20 +67,48 @@ app.get("/download", async (req, res) => {
 
 1. Check for invalid characters in text content:
 
-```ts
+```ts live
+import { Document, Paragraph, TextRun } from "docx";
+
+const text = "Text pasted from somewhere else,\x07 with a control character in it";
+
 // Remove control characters
 const cleanText = text.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, "");
-new TextRun(cleanText);
+
+const doc = new Document({
+    sections: [
+        {
+            children: [new Paragraph({ children: [new TextRun(cleanText)] })],
+        },
+    ],
+});
 ```
 
 2. Ensure all required properties are provided:
 
-```ts
-// ImageRun requires type, data, and transformation
-new ImageRun({
-    type: "png",
-    data: buffer,
-    transformation: { width: 100, height: 100 }, // Required!
+```ts live
+import { Document, ImageRun, Paragraph } from "docx";
+import * as fs from "fs";
+
+const buffer = fs.readFileSync("./demo/assets/images/dog.png");
+
+const doc = new Document({
+    sections: [
+        {
+            children: [
+                new Paragraph({
+                    children: [
+                        // ImageRun requires type, data, and transformation
+                        new ImageRun({
+                            type: "png",
+                            data: buffer,
+                            transformation: { width: 100, height: 100 }, // Required!
+                        }),
+                    ],
+                }),
+            ],
+        },
+    ],
 });
 ```
 
@@ -96,26 +122,39 @@ new ImageRun({
 
 1. Verify the image type matches the file:
 
-```ts
-// Match type to actual file format
-new ImageRun({
-    type: "png", // Must match the actual image format
-    data: fs.readFileSync("image.png"),
-    transformation: { width: 100, height: 100 },
+```ts live
+import { Document, ImageRun, Paragraph } from "docx";
+import * as fs from "fs";
+
+const doc = new Document({
+    sections: [
+        {
+            children: [
+                new Paragraph({
+                    children: [
+                        // Match type to actual file format
+                        new ImageRun({
+                            type: "gif", // Must match the actual image format
+                            data: fs.readFileSync("./demo/assets/images/pizza.gif"),
+                            transformation: { width: 100, height: 100 },
+                        }),
+                    ],
+                }),
+            ],
+        },
+    ],
 });
 ```
 
-2. In browsers, ensure proper data conversion:
+2. In browsers, read the image as an `ArrayBuffer` and pass it straight in. `data` takes an `ArrayBuffer`, `Uint8Array`, `Buffer` or base64 string, but not a `Blob`, and browsers have no `Buffer`:
 
 ```ts
-// Convert fetch response to ArrayBuffer
 const response = await fetch(imageUrl);
-const arrayBuffer = await response.arrayBuffer();
-const buffer = Buffer.from(arrayBuffer);
+const data = await response.arrayBuffer();
 
 new ImageRun({
     type: "png",
-    data: buffer,
+    data,
     transformation: { width: 100, height: 100 },
 });
 ```
@@ -171,22 +210,32 @@ Packer.toBlob(doc).then((blob) => {
 
 **Solution:**
 
-```ts
-new Table({
-    width: { size: 100, type: WidthType.PERCENTAGE },
-    rows: [
-        new TableRow({
+```ts live
+import { Document, Paragraph, Table, TableCell, TableRow, WidthType } from "docx";
+
+const doc = new Document({
+    sections: [
+        {
             children: [
-                new TableCell({
-                    width: { size: 50, type: WidthType.PERCENTAGE },
-                    children: [new Paragraph("Cell 1")],
-                }),
-                new TableCell({
-                    width: { size: 50, type: WidthType.PERCENTAGE },
-                    children: [new Paragraph("Cell 2")],
+                new Table({
+                    width: { size: 100, type: WidthType.PERCENTAGE },
+                    rows: [
+                        new TableRow({
+                            children: [
+                                new TableCell({
+                                    width: { size: 50, type: WidthType.PERCENTAGE },
+                                    children: [new Paragraph("Cell 1")],
+                                }),
+                                new TableCell({
+                                    width: { size: 50, type: WidthType.PERCENTAGE },
+                                    children: [new Paragraph("Cell 2")],
+                                }),
+                            ],
+                        }),
+                    ],
                 }),
             ],
-        }),
+        },
     ],
 });
 ```
@@ -197,18 +246,44 @@ new Table({
 
 **Solution:**
 
-```ts
-// Horizontal merge
-new TableCell({
-    columnSpan: 2,  // Span 2 columns
-    children: [new Paragraph("Merged horizontally")],
-}),
+```ts live
+import { Document, Paragraph, Table, TableCell, TableRow } from "docx";
 
-// Vertical merge
-new TableCell({
-    rowSpan: 2,  // Span 2 rows
-    children: [new Paragraph("Merged vertically")],
-}),
+const doc = new Document({
+    sections: [
+        {
+            children: [
+                new Table({
+                    rows: [
+                        new TableRow({
+                            children: [
+                                // Horizontal merge
+                                new TableCell({
+                                    columnSpan: 2, // Span 2 columns
+                                    children: [new Paragraph("Merged horizontally")],
+                                }),
+                            ],
+                        }),
+                        new TableRow({
+                            children: [
+                                // Vertical merge
+                                new TableCell({
+                                    rowSpan: 2, // Span 2 rows
+                                    children: [new Paragraph("Merged vertically")],
+                                }),
+                                new TableCell({ children: [new Paragraph("Row 2")] }),
+                            ],
+                        }),
+                        new TableRow({
+                            // The first column of this row is the merged cell above
+                            children: [new TableCell({ children: [new Paragraph("Row 3")] })],
+                        }),
+                    ],
+                }),
+            ],
+        },
+    ],
+});
 ```
 
 ## Styling Issues
@@ -219,7 +294,9 @@ new TableCell({
 
 **Solution:**
 
-```ts
+```ts live
+import { Document, Paragraph } from "docx";
+
 const doc = new Document({
     styles: {
         paragraphStyles: [
@@ -254,18 +331,27 @@ const doc = new Document({
 
 **Solution:** Embed the font:
 
-```ts
-import { CharacterSet, Document } from "docx";
+```ts live
+import { CharacterSet, Document, Paragraph, TextRun } from "docx";
+import * as fs from "fs";
 
 const doc = new Document({
     fonts: [
         {
-            name: "CustomFont",
-            data: fs.readFileSync("./font.ttf"),
+            name: "Pacifico",
+            data: fs.readFileSync("./demo/assets/Pacifico.ttf"),
             characterSet: CharacterSet.ANSI,
         },
     ],
-    // ...
+    sections: [
+        {
+            children: [
+                new Paragraph({
+                    children: [new TextRun({ text: "Written in the embedded font", font: "Pacifico" })],
+                }),
+            ],
+        },
+    ],
 });
 ```
 
@@ -283,7 +369,7 @@ const doc = new Document({
         {
             name: "MyJapaneseFont",
             data: fs.readFileSync("./fonts/NotoSansJP.ttf"),
-            characterSet: CharacterSet.SHIFTJIS,
+            characterSet: CharacterSet.JIS,
         },
     ],
     // ...
@@ -298,25 +384,28 @@ const doc = new Document({
 
 **Solution:**
 
-```ts
-// Apply headers to each section
-sections: [
-    {
-        headers: { default: myHeader },
-        footers: { default: myFooter },
-        children: [
-            /* ... */
-        ],
-    },
-    {
-        // New section inherits headers unless overridden
-        headers: { default: myHeader }, // Repeat if needed
-        footers: { default: myFooter },
-        children: [
-            /* ... */
-        ],
-    },
-];
+```ts live
+import { Document, Footer, Header, Paragraph } from "docx";
+
+const myHeader = new Header({ children: [new Paragraph("My header")] });
+const myFooter = new Footer({ children: [new Paragraph("My footer")] });
+
+const doc = new Document({
+    // Apply headers to each section
+    sections: [
+        {
+            headers: { default: myHeader },
+            footers: { default: myFooter },
+            children: [new Paragraph("The first section")],
+        },
+        {
+            // New section inherits headers unless overridden
+            headers: { default: myHeader }, // Repeat if needed
+            footers: { default: myFooter },
+            children: [new Paragraph("The second section")],
+        },
+    ],
+});
 ```
 
 ### Different first page header not working
@@ -325,21 +414,26 @@ sections: [
 
 **Solution:**
 
-```ts
-sections: [
-    {
-        properties: {
-            titlePage: true, // Required for different first page
+```ts live
+import { Document, Header, PageBreak, Paragraph, TextRun } from "docx";
+
+const normalHeader = new Header({ children: [new Paragraph("The header of every other page")] });
+const firstPageHeader = new Header({ children: [new Paragraph("The header of the first page")] });
+
+const doc = new Document({
+    sections: [
+        {
+            properties: {
+                titlePage: true, // Required for different first page
+            },
+            headers: {
+                default: normalHeader,
+                first: firstPageHeader, // Only shows with titlePage: true
+            },
+            children: [new Paragraph({ children: [new TextRun("The first page"), new PageBreak(), new TextRun("The second page")] })],
         },
-        headers: {
-            default: normalHeader,
-            first: firstPageHeader, // Only shows with titlePage: true
-        },
-        children: [
-            /* ... */
-        ],
-    },
-];
+    ],
+});
 ```
 
 ## Page Numbers
@@ -354,43 +448,92 @@ sections: [
 
 **Solution:**
 
-```ts
-import { PageNumber, NumberFormat } from "docx";
+```ts live
+import { Document, Footer, PageNumber, Paragraph, TextRun } from "docx";
 
-new Paragraph({
-    children: [
-        new TextRun("Page "),
-        new TextRun({
-            children: [PageNumber.CURRENT],
-        }),
-        new TextRun(" of "),
-        new TextRun({
-            children: [PageNumber.TOTAL_PAGES],
-        }),
+const doc = new Document({
+    sections: [
+        {
+            footers: {
+                default: new Footer({
+                    children: [
+                        new Paragraph({
+                            children: [
+                                new TextRun("Page "),
+                                new TextRun({
+                                    children: [PageNumber.CURRENT],
+                                }),
+                                new TextRun(" of "),
+                                new TextRun({
+                                    children: [PageNumber.TOTAL_PAGES],
+                                }),
+                            ],
+                        }),
+                    ],
+                }),
+            },
+            children: [new Paragraph("The footer has the page number")],
+        },
     ],
 });
 ```
 
 ## Table of Contents
 
-### TOC shows "Update this table"
+### TOC entries are bold, though the TOC style isn't
 
-**Cause:** TOC fields need updating in Word.
+**Cause:** When Word updates the table, it copies the formatting set on a heading's text, such as `bold: true` on a `TextRun`, onto its entry. That takes priority over the `TOC1` to `TOC9` styles, so `bold: false` in them doesn't remove it.
+
+**Solution:** Make the heading style bold instead of the heading's text, such as with `styles.default.heading1: { run: { bold: true } }`. Formatting from the heading's style isn't copied onto the entries. See [Styling the entries](usage/table-of-contents.md#styling-the-entries).
+
+### TOC has no page numbers
+
+**Cause:** The page numbers depend on how the document is laid out, so `docx` writes the entries for the headings without them, and leaves them for Word to fill in when it updates the field.
 
 **Solution:**
 
-1. Set `updateFields: true` in document features:
+1. Set `updateFields: true` in document features, so Word asks to update the fields when the document is opened:
 
-```ts
+```ts live
+import { Document, HeadingLevel, Paragraph, TableOfContents } from "docx";
+
 const doc = new Document({
     features: {
         updateFields: true,
     },
-    // ...
+    sections: [
+        {
+            children: [
+                new TableOfContents("Contents", { hyperlink: true, headingStyleRange: "1-3" }),
+                new Paragraph({ text: "Introduction", heading: HeadingLevel.HEADING_1 }),
+                new Paragraph({ text: "Getting started", heading: HeadingLevel.HEADING_2 }),
+            ],
+        },
+    ],
 });
 ```
 
-2. When opening in Word, right-click the TOC and select "Update Field"
+2. Or, in Word, right-click the TOC and select "Update Field". In LibreOffice, right-click it and select "Update Index"
+
+3. Or write the page numbers with the document, by giving it `pageNumbers: estimatePageNumbers` from `docx/layout`, which lays out its pages as Word would. This also fills them in for applications that don't update fields, such as LibreOffice when it converts a document to PDF. See [Layout](usage/layout.md):
+
+```ts live
+import { Document, HeadingLevel, Paragraph, TableOfContents } from "docx";
+import { estimatePageNumbers } from "docx/layout";
+
+const doc = new Document({
+    pageNumbers: estimatePageNumbers,
+    sections: [
+        {
+            children: [
+                new TableOfContents("Contents", { hyperlink: true, headingStyleRange: "1-3" }),
+                new Paragraph({ text: "Introduction", heading: HeadingLevel.HEADING_1 }),
+                new Paragraph({ text: "Getting started", heading: HeadingLevel.HEADING_2 }),
+            ],
+        },
+    ],
+});
+```
 
 ## Memory Issues
 
@@ -424,10 +567,21 @@ const resized = await sharp(imagePath).resize(800, 600).toBuffer();
 
 **Solution:** Check the API documentation or TypeScript definitions:
 
-```ts
-// Use IntelliSense to see available options
-new Paragraph({
-    // Ctrl+Space in VS Code to see options
+```ts live
+import { Document, Paragraph } from "docx";
+
+const doc = new Document({
+    sections: [
+        {
+            children: [
+                // Use IntelliSense to see available options
+                new Paragraph({
+                    // Ctrl+Space in VS Code, or here once you click the code, to see options
+                    text: "A paragraph",
+                }),
+            ],
+        },
+    ],
 });
 ```
 

@@ -11,6 +11,7 @@
  */
 import { type IBorderOptions, createBorderElement } from "@file/border";
 import { type IShadingAttributesProperties, createShading } from "@file/shading";
+import type { ThemeColor } from "@file/theme/theme-color";
 import { ChangeAttributes, type IChangedAttributesProperties } from "@file/track-revision/track-revision";
 import { DeletionTrackChange } from "@file/track-revision/track-revision-components/deletion-track-change";
 import { InsertionTrackChange } from "@file/track-revision/track-revision-components/insertion-track-change";
@@ -24,10 +25,12 @@ import {
 } from "@file/xml-components";
 import type { PositiveUniversalMeasure, UniversalMeasure } from "@util/values";
 
+import { type IEastAsianLayoutOptions, createEastAsianLayout } from "./east-asian-layout";
 import { type EmphasisMarkType, createEmphasisMark } from "./emphasis-mark";
-import { CharacterSpacing, Color, Highlight, HighlightComplexScript } from "./formatting";
+import { type IFitTextOptions, createFitText } from "./fit-text";
+import { CharacterSpacing, Color, Highlight } from "./formatting";
 import { type ILanguageOptions, createLanguageComponent } from "./language";
-import { type IFontAttributesProperties, createRunFonts } from "./run-fonts";
+import { type IFontAttributesProperties, type IThemeFontReference, createRunFonts } from "./run-fonts";
 import { createSubScript, createSuperScript } from "./script";
 import { type UnderlineType, createUnderline } from "./underline";
 
@@ -162,14 +165,15 @@ export type IRunStylePropertiesOptions = {
     readonly italics?: boolean;
     readonly italicsComplexScript?: boolean;
     readonly underline?: {
-        readonly color?: string;
+        readonly color?: string | ThemeColor;
         readonly type?: (typeof UnderlineType)[keyof typeof UnderlineType];
     };
     readonly effect?: (typeof TextEffect)[keyof typeof TextEffect];
     readonly emphasisMark?: {
         readonly type?: (typeof EmphasisMarkType)[keyof typeof EmphasisMarkType];
     };
-    readonly color?: string;
+    /** The text's color: a hex color such as `"FF0000"`, `"auto"`, or a color of the document's theme such as `{ theme: "accent1" }` */
+    readonly color?: string | ThemeColor;
     readonly kern?: number | PositiveUniversalMeasure;
     readonly position?: UniversalMeasure;
     readonly size?: number | PositiveUniversalMeasure;
@@ -181,18 +185,43 @@ export type IRunStylePropertiesOptions = {
     readonly doubleStrike?: boolean;
     readonly subScript?: boolean;
     readonly superScript?: boolean;
-    readonly font?: string | IFontOptions | IFontAttributesProperties;
+    /**
+     * The font: a font name, a font for each character set, or one of the fonts of the document's theme, such as
+     * `{ theme: "body" }`
+     */
+    readonly font?: string | IFontOptions | IFontAttributesProperties | IThemeFontReference;
     readonly highlight?: (typeof HighlightColor)[keyof typeof HighlightColor];
+    /**
+     * @deprecated Has no effect. WordprocessingML has no highlight of its own for complex script text: `highlight`
+     * highlights all the run's text. docx used to write it as `w:highlightCs`, which is in no schema.
+     */
     readonly highlightComplexScript?: boolean | string;
     readonly characterSpacing?: number;
     readonly shading?: IShadingAttributesProperties;
+    /**
+     * Squeezes or spreads the run's text so that it takes up the width given, as Word's Fit Text does. Runs next to each
+     * other with the same `group` are fitted to it together.
+     */
+    readonly fitText?: IFitTextOptions;
     readonly emboss?: boolean;
     readonly imprint?: boolean;
     readonly revision?: IRunPropertiesChangeOptions;
     readonly language?: ILanguageOptions;
+    /**
+     * Word's East Asian typography for the run's text: two lines in one, which sets it in two half-size lines within
+     * one line, optionally in brackets, and horizontal in vertical, which sets it across the line in text that runs
+     * down the page
+     */
+    readonly eastAsianLayout?: IEastAsianLayoutOptions;
     readonly border?: IBorderOptions;
     readonly snapToGrid?: boolean;
+    /** Hides the text. `false` shows text that the run's style hides. */
     readonly vanish?: boolean;
+    /**
+     * Keeps a hidden paragraph mark hidden even when hidden text is shown, so its paragraph always runs on into the next one,
+     * as Word's style separator does. It is meant for a paragraph's mark, with `vanish`:
+     * `new Paragraph({ run: { vanish: true, specVanish: true } })`. Without `vanish`, Word doesn't hide the mark.
+     */
     readonly specVanish?: boolean;
     readonly scale?: number;
     readonly math?: boolean;
@@ -215,8 +244,19 @@ export type IRunPropertiesOptions = {
  */
 export type IRunPropertiesChangeOptions = {} & IRunPropertiesOptions & IChangedAttributesProperties;
 
+/**
+ * Options for the run properties of a paragraph mark: its formatting, and whether it was inserted or deleted.
+ */
 export type IParagraphRunPropertiesOptions = {
+    /**
+     * Marks the paragraph mark as inserted, as Word marks a paragraph break typed with track changes on. Writes `w:ins`
+     * first in the mark's `w:rPr`
+     */
     readonly insertion?: IChangedAttributesProperties;
+    /**
+     * Marks the paragraph mark as deleted, so that accepting the deletion joins the paragraph to the next. Writes `w:del`
+     * in the mark's `w:rPr`, after any `w:ins` and before the formatting
+     */
     readonly deletion?: IChangedAttributesProperties;
 } & IRunPropertiesOptions;
 
@@ -311,7 +351,7 @@ export class RunProperties extends IgnoreIfEmptyXmlComponent {
             this.push(new OnOffElement("w:snapToGrid", options.snapToGrid));
         }
 
-        if (options.vanish) {
+        if (options.vanish !== undefined) {
             // https://c-rex.net/projects/samples/ooxml/e1/Part4/OOXML_P4_DOCX_vanish_topic_ID0E6W3O.html
             // http://www.datypic.com/sc/ooxml/e-w_vanish-1.html
             this.push(new OnOffElement("w:vanish", options.vanish));
@@ -349,13 +389,6 @@ export class RunProperties extends IgnoreIfEmptyXmlComponent {
         if (options.highlight) {
             this.push(new Highlight(options.highlight));
         }
-        const highlightCs =
-            options.highlightComplexScript === undefined || options.highlightComplexScript === true
-                ? options.highlight
-                : options.highlightComplexScript;
-        if (highlightCs) {
-            this.push(new HighlightComplexScript(highlightCs));
-        }
 
         if (options.underline) {
             this.push(createUnderline(options.underline.type, options.underline.color));
@@ -371,6 +404,10 @@ export class RunProperties extends IgnoreIfEmptyXmlComponent {
 
         if (options.shading) {
             this.push(createShading(options.shading));
+        }
+
+        if (options.fitText) {
+            this.push(createFitText(options.fitText));
         }
 
         if (options.subScript) {
@@ -393,12 +430,16 @@ export class RunProperties extends IgnoreIfEmptyXmlComponent {
             this.push(createLanguageComponent(options.language));
         }
 
-        if (options.specVanish) {
-            // https://c-rex.net/projects/samples/ooxml/e1/Part4/OOXML_P4_DOCX_specVanish_topic_ID0EIE1O.html
-            this.push(new OnOffElement("w:specVanish", options.vanish));
+        if (options.eastAsianLayout) {
+            this.push(createEastAsianLayout(options.eastAsianLayout));
         }
 
-        if (options.math) {
+        if (options.specVanish !== undefined) {
+            // https://c-rex.net/projects/samples/ooxml/e1/Part4/OOXML_P4_DOCX_specVanish_topic_ID0EIE1O.html
+            this.push(new OnOffElement("w:specVanish", options.specVanish));
+        }
+
+        if (options.math !== undefined) {
             this.push(new OnOffElement("w:oMath", options.math));
         }
 
@@ -412,17 +453,33 @@ export class RunProperties extends IgnoreIfEmptyXmlComponent {
     }
 }
 
+/**
+ * Represents the run properties of a paragraph mark (rPr inside pPr).
+ *
+ * They format the paragraph mark, and can mark it as inserted or deleted.
+ *
+ * ## XSD Schema
+ * ```xml
+ * <xsd:complexType name="CT_ParaRPr">
+ *   <xsd:sequence>
+ *     <xsd:group ref="EG_ParaRPrTrackChanges" minOccurs="0"/>
+ *     <xsd:group ref="EG_RPrBase" minOccurs="0" maxOccurs="unbounded"/>
+ *     <xsd:element name="rPrChange" type="CT_ParaRPrChange" minOccurs="0"/>
+ *   </xsd:sequence>
+ * </xsd:complexType>
+ * ```
+ *
+ * The EG_ParaRPrTrackChanges group holds ins, del, moveFrom and moveTo.
+ */
 export class ParagraphRunProperties extends RunProperties {
     public constructor(options?: IParagraphRunPropertiesOptions) {
         super(options);
 
-        if (options?.insertion) {
-            this.push(new InsertionTrackChange(options.insertion));
-        }
-
-        if (options?.deletion) {
-            this.push(new DeletionTrackChange(options.deletion));
-        }
+        // w:ins and w:del come before the formatting and w:rPrChange that RunProperties has written
+        this.root.unshift(
+            ...(options?.insertion ? [new InsertionTrackChange(options.insertion)] : []),
+            ...(options?.deletion ? [new DeletionTrackChange(options.deletion)] : []),
+        );
     }
 }
 

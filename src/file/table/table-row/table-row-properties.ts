@@ -49,16 +49,22 @@
  */
 import { DeletedTableRow, InsertedTableRow } from "@file/track-revision";
 import { ChangeAttributes, type IChangedAttributesProperties } from "@file/track-revision/track-revision";
-import { IgnoreIfEmptyXmlComponent, OnOffElement, XmlComponent } from "@file/xml-components";
+import { IgnoreIfEmptyXmlComponent, XmlComponent } from "@file/xml-components";
 import type { PositiveUniversalMeasure } from "@util/values";
 
-import { type HeightRule, createTableRowHeight } from "./table-row-height";
+import { createOnOffOnlyElement } from "../on-off-only-element";
 import { type ITableCellSpacingProperties, createTableCellSpacing } from "../table-cell-spacing";
+import { type HeightRule, createTableRowHeight } from "./table-row-height";
 
 export type ITableRowPropertiesOptionsBase = {
     /** Whether the row can be split across pages (cantSplit) */
     readonly cantSplit?: boolean;
-    /** Whether the row should be repeated as a header row on each page (tblHeader) */
+    /**
+     * Whether the row should be repeated as a header row on each page (tblHeader).
+     *
+     * Only the table's first row and the rows straight after it that also set this repeat. Word ignores it on
+     * any row further down, so to repeat a different header for each part of a table, make each part a table of its own.
+     */
     readonly tableHeader?: boolean;
     /** Row height configuration (trHeight) */
     readonly height?: {
@@ -110,11 +116,11 @@ export class TableRowProperties extends IgnoreIfEmptyXmlComponent {
         super("w:trPr", options.includeIfEmpty);
 
         if (options.cantSplit !== undefined) {
-            this.root.push(new OnOffElement("w:cantSplit", options.cantSplit));
+            this.root.push(createOnOffOnlyElement("w:cantSplit", options.cantSplit));
         }
 
         if (options.tableHeader !== undefined) {
-            this.root.push(new OnOffElement("w:tblHeader", options.tableHeader));
+            this.root.push(createOnOffOnlyElement("w:tblHeader", options.tableHeader));
         }
 
         if (options.height) {

@@ -8,8 +8,9 @@
  *
  * @module
  */
-import hash from "hash.js";
 import { customAlphabet, nanoid } from "nanoid/non-secure";
+
+import { sha1 } from "./sha";
 
 /**
  * Converts millimeters to TWIP (twentieths of a point).
@@ -75,7 +76,9 @@ export const uniqueNumericIdCreator = (initial = 0): UniqueNumericIdCreator => {
  *
  * Abstract numbering definitions define the appearance and behavior of lists.
  *
- * @returns A function that generates sequential IDs starting from 1
+ * @param highestTakenId - The highest id definitions already have, such as those of a numbering part made in Word. The
+ * ids start after it
+ * @returns A function that generates sequential IDs starting from 1, or from the one after `highestTakenId`
  *
  * @example
  * ```typescript
@@ -83,7 +86,7 @@ export const uniqueNumericIdCreator = (initial = 0): UniqueNumericIdCreator => {
  * const id = idGen(); // Returns 1
  * ```
  */
-export const abstractNumUniqueNumericIdGen = (): UniqueNumericIdCreator => uniqueNumericIdCreator();
+export const abstractNumUniqueNumericIdGen = (highestTakenId = 0): UniqueNumericIdCreator => uniqueNumericIdCreator(highestTakenId);
 
 /**
  * Creates a unique numeric ID generator for concrete numbering instances.
@@ -92,7 +95,9 @@ export const abstractNumUniqueNumericIdGen = (): UniqueNumericIdCreator => uniqu
  * used to apply numbering to paragraphs. Initial value is 1 because ID 1 is
  * reserved for "default-bullet-numbering".
  *
- * @returns A function that generates sequential IDs starting from 2
+ * @param highestTakenId - The highest id lists already have, such as those of a numbering part made in Word. The id
+ * after it is then the one reserved for "default-bullet-numbering", and the ids start after that
+ * @returns A function that generates sequential IDs starting from 2, or from two after `highestTakenId`
  *
  * @example
  * ```typescript
@@ -100,7 +105,7 @@ export const abstractNumUniqueNumericIdGen = (): UniqueNumericIdCreator => uniqu
  * const id = idGen(); // Returns 2 (1 is reserved)
  * ```
  */
-export const concreteNumUniqueNumericIdGen = (): UniqueNumericIdCreator => uniqueNumericIdCreator(1);
+export const concreteNumUniqueNumericIdGen = (highestTakenId = 0): UniqueNumericIdCreator => uniqueNumericIdCreator(highestTakenId + 1);
 
 /**
  * Creates a unique numeric ID generator for document properties.
@@ -114,6 +119,26 @@ export const concreteNumUniqueNumericIdGen = (): UniqueNumericIdCreator => uniqu
  * ```
  */
 export const docPropertiesUniqueNumericIdGen = (): UniqueNumericIdCreator => uniqueNumericIdCreator();
+
+/**
+ * Returns the next drawing ID from a single counter shared by every drawing.
+ *
+ * Drawing IDs (`wp:docPr` and `wps:cNvPr`) must be unique within a document,
+ * and Word reports unreadable content when two drawings share one. A drawing
+ * is created before it belongs to a document, so all drawings draw from this
+ * one counter rather than a generator per instance. The Packer numbers the
+ * drawings of each document again from 1, so the ids it writes don't depend on
+ * the drawings made before the document.
+ *
+ * @returns A number no earlier call has returned
+ *
+ * @example
+ * ```typescript
+ * const first = docPropertiesUniqueNumericId();
+ * const second = docPropertiesUniqueNumericId(); // first + 1
+ * ```
+ */
+export const docPropertiesUniqueNumericId: UniqueNumericIdCreator = docPropertiesUniqueNumericIdGen();
 
 /**
  * Creates a unique numeric ID generator for bookmarks.
@@ -130,6 +155,42 @@ export const docPropertiesUniqueNumericIdGen = (): UniqueNumericIdCreator => uni
  * ```
  */
 export const bookmarkUniqueNumericIdGen = (): UniqueNumericIdCreator => uniqueNumericIdCreator();
+
+/**
+ * Returns the next bookmark ID from a single counter shared by every bookmark.
+ *
+ * Bookmark IDs must be unique within a document, but a bookmark is created
+ * before it belongs to one, so all bookmarks draw from this one counter rather
+ * than a generator per instance.
+ *
+ * @returns A number no earlier call has returned
+ *
+ * @example
+ * ```typescript
+ * const first = bookmarkUniqueNumericId();
+ * const second = bookmarkUniqueNumericId(); // first + 1
+ * ```
+ */
+export const bookmarkUniqueNumericId: UniqueNumericIdCreator = bookmarkUniqueNumericIdGen();
+
+const fitTextUniqueNumericIdGen = uniqueNumericIdCreator();
+
+/**
+ * Returns the next ID for text fitted to a width on its own (`w:fitText`), from a single counter shared by every run.
+ *
+ * Word fits runs one after the other with the same ID together, and runs without one unreliably, so a run fitted
+ * without a group is given an ID no other run has. The IDs count down from -1, as Word's own are negative, so they
+ * don't meet the groups people give, which count up.
+ *
+ * @returns A negative number no earlier call has returned
+ *
+ * @example
+ * ```typescript
+ * const first = fitTextUniqueNumericId(); // -1
+ * const second = fitTextUniqueNumericId(); // -2
+ * ```
+ */
+export const fitTextUniqueNumericId: UniqueNumericIdCreator = (): number => -fitTextUniqueNumericIdGen();
 
 /**
  * Generates a unique lowercase alphanumeric ID using nanoid.
@@ -156,10 +217,9 @@ export const uniqueId = (): string => nanoid().toLowerCase();
  * ```
  */
 export const hashedId = (data: Buffer | string | Uint8Array | ArrayBuffer): string =>
-    hash
-        .sha1()
-        .update(data instanceof ArrayBuffer ? new Uint8Array(data) : data)
-        .digest("hex");
+    Array.from(sha1(typeof data === "string" ? encodeUtf8(data) : ArrayBuffer.isView(data) ? data : new Uint8Array(data)), (byte) =>
+        byte.toString(16).padStart(2, "0"),
+    ).join("");
 
 /**
  * Generates a random hexadecimal string of specified length.
@@ -187,15 +247,9 @@ export const uniqueUuid = (): string =>
 /**
  * Encode a string to UTF-8 bytes.
  *
- * This is used to pre-encode XML content before passing to JSZip,
- * which avoids a bug where JSZip's string chunking can split UTF-16
- * surrogate pairs for characters above U+FFFF (like emoji).
- *
  * The copy via `new Uint8Array()` ensures the returned array uses the
  * current module's Uint8Array constructor, avoiding cross-realm issues
  * in test environments (jsdom) where TextEncoder returns a different
- * realm's Uint8Array that fails JSZip's instanceof checks.
- *
- * @see https://github.com/Stuk/jszip/pull/963
+ * realm's Uint8Array that fails `instanceof Uint8Array` checks.
  */
 export const encodeUtf8 = (str: string): Uint8Array => new Uint8Array(new TextEncoder().encode(str));

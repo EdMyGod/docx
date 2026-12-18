@@ -10,8 +10,12 @@
  *
  * @module
  */
+import type { SectionProperties } from "@file/document/body/section-properties/section-properties";
+import { BULLET_LIST_REFERENCE, listKey } from "@file/numbering/list-key";
+import type { NumberingDefinition } from "@file/numbering/numbering";
 import { ChangeAttributes, type IChangedAttributesProperties } from "@file/track-revision/track-revision";
 import { type IContext, type IXmlableObject, IgnoreIfEmptyXmlComponent, OnOffElement, XmlComponent } from "@file/xml-components";
+import { uniqueNumericIdCreator } from "@util/convenience-functions";
 
 import { type IParagraphRunOptions, ParagraphRunProperties } from ".";
 import { FontWrapper } from "../fonts/font-wrapper";
@@ -36,7 +40,7 @@ import { createOutlineLevel } from "./links";
 export type ILevelParagraphStylePropertiesOptions = {
     /** Paragraph text alignment (left, right, center, justified, etc.) */
     readonly alignment?: (typeof AlignmentType)[keyof typeof AlignmentType];
-    /** Whether to display a horizontal line (thematic break) below the paragraph */
+    /** Whether to display a horizontal line (thematic break) below the paragraph, as its bottom border */
     readonly thematicBreak?: boolean;
     /** Whether to ignore spacing before/after when adjacent paragraphs have the same style */
     readonly contextualSpacing?: boolean;
@@ -58,6 +62,28 @@ export type ILevelParagraphStylePropertiesOptions = {
     readonly keepLines?: boolean;
     /** Outline level for table of contents and document outline (0-9) */
     readonly outlineLevel?: number;
+    /**
+     * Whether Word may add a small space between East Asian text and the Latin letters beside it (`w:autoSpaceDE`).
+     * `autoSpaceEastAsianText` is the same for numbers.
+     *
+     * This element specifies whether inter-character spacing shall automatically be adjusted between regions of Latin text and regions of East Asian text in the current paragraph. These regions shall be determined by the Unicode character values of the text content within the paragraph.
+     *
+     * It is on unless the paragraph, or the formatting it takes from elsewhere such as its style or the document
+     * defaults, turns it off. Where it is on, whether the space appears depends on the Word that opens the document.
+     * Set it to `false` to turn the space off in every Word.
+     */
+    readonly autoSpaceLatinAndEastAsianText?: boolean;
+    /**
+     * Whether Word may add a small space between East Asian text and the numbers beside it (`w:autoSpaceDN`).
+     * `autoSpaceLatinAndEastAsianText` is the same for Latin letters.
+     *
+     * This element specifies whether inter-character spacing shall automatically be adjusted between regions of numbers and regions of East Asian text in the current paragraph. These regions shall be determined by the Unicode character values of the text content within the paragraph.
+     *
+     * It is on unless the paragraph, or the formatting it takes from elsewhere such as its style or the document
+     * defaults, turns it off. Where it is on, whether the space appears depends on the Word that opens the document.
+     * Set it to `false` to turn the space off in every Word.
+     */
+    readonly autoSpaceEastAsianText?: boolean;
 };
 
 /**
@@ -67,37 +93,72 @@ export type ILevelParagraphStylePropertiesOptions = {
  * border, shading, and numbering options in addition to level properties.
  */
 export type IParagraphStylePropertiesOptions = {
-    /** Border settings for the paragraph */
+    /**
+     * Border settings for the paragraph. With `thematicBreak` in the same options, the thematic break's line is drawn in
+     * place of `bottom`
+     */
     readonly border?: IBordersOptions;
     /** Background shading/fill color for the paragraph */
     readonly shading?: IShadingAttributesProperties;
     /** Numbering configuration for lists, or false to remove numbering */
     readonly numbering?:
         | {
-              /** Reference ID of the numbering definition to use */
-              readonly reference: string;
+              /**
+               * The list the paragraph is in: the reference of one of the document's `numbering` configs, or a list's
+               * definition, its reference and its levels, for a list the document's `numbering` option doesn't have.
+               * The definition is added to the document's numbering when the paragraph is written, unless it already has
+               * a list with that reference, which is kept
+               */
+              readonly reference: string | NumberingDefinition;
               /** Level in the numbering hierarchy (0-8) */
               readonly level: number;
-              /** Instance number for multiple lists with same reference */
+              /**
+               * Which list of this reference the paragraph is in. Paragraphs with the same `instance` are one list, numbered
+               * on from each other, and a new `instance` starts a new list, at every level's `start` (`1` by default).
+               * Paragraphs that leave it out are in the list that the last paragraph to `restart` it started, or, before
+               * any did, the first list of the reference
+               */
               readonly instance?: number;
-              /** Whether this is a custom numbering definition */
+              /**
+               * Whether the paragraph starts its list again, numbering it and the paragraphs after it from every level's
+               * `start` (`1` by default), as when a list carries on after other paragraphs, such as a heading, and should
+               * count from 1 again. The paragraphs after it that leave out `instance` continue the restarted list, until a
+               * paragraph restarts it again. Has no effect with `instance`, which says the list itself.
+               * Only affects document paragraphs; style, numbering level and document default definitions are not in a list.
+               */
+              readonly restart?: boolean;
+              /**
+               * Whether the numbering is fully custom, in which case the paragraph is not given the
+               * built-in `ListParagraph` style. Only affects document paragraphs; style, numbering level
+               * and document default definitions never receive that style.
+               */
               readonly custom?: boolean;
           }
         | false;
 } & ILevelParagraphStylePropertiesOptions;
 
 export type IParagraphPropertiesOptionsBase = {
-    /** Heading level (Heading1, Heading2, etc.) - applies predefined heading style */
+    /**
+     * Heading level (Heading1, Heading2, etc.) - applies predefined heading style. A paragraph has one style, so with a
+     * `style` too, the paragraph is in `style`
+     */
     readonly heading?: (typeof HeadingLevel)[keyof typeof HeadingLevel];
-    /** Whether to render text right-to-left for bidirectional languages */
+    /**
+     * Whether to lay the paragraph out right-to-left, for languages such as Arabic and Hebrew.
+     * A right-to-left paragraph starts on the right of the page, so it is right-aligned unless `alignment` says otherwise.
+     * `alignment` `LEFT` and `RIGHT` still mean those sides of the page, while `START` and `END` follow the paragraph's direction.
+     */
     readonly bidirectional?: boolean;
     /** Whether to insert a page break before this paragraph */
     readonly pageBreakBefore?: boolean;
     /** Custom tab stop positions and alignments */
     readonly tabStops?: readonly TabStopDefinition[];
-    /** Style ID to apply to this paragraph */
+    /** Style ID to apply to this paragraph. A paragraph has one style, so this takes the place of `heading` */
     readonly style?: string;
-    /** Bullet list configuration */
+    /**
+     * Bullet list configuration. The paragraph is given Word's built-in `ListParagraph` style, unless it has a `style` or a
+     * `heading` of its own, which it keeps, as a paragraph in a numbered list does
+     */
     readonly bullet?: {
         /** Indentation level for the bullet (0-8) */
         readonly level: number;
@@ -108,25 +169,40 @@ export type IParagraphPropertiesOptionsBase = {
     readonly frame?: IFrameOptions;
     /** Whether to suppress line numbers for this paragraph */
     readonly suppressLineNumbers?: boolean;
-    /** Whether to allow word wrapping */
+    /**
+     * Word's "Allow Latin text to wrap in the middle of a word". `true` writes `<w:wordWrap w:val="0"/>`, which lets lines
+     * break inside the words of runs in an East Asian font or language, Latin and Korean words alike, where Word otherwise
+     * keeps words together. Words in other runs, such as English in Calibri, still break at their spaces. When it is unset, the
+     * paragraph keeps its style's setting, so Latin and Korean text breaks at the spaces between words unless a style sets
+     * `w:wordWrap` to `0`.
+     */
     readonly wordWrap?: boolean;
     /** Whether to allow punctuation to extend beyond text margins */
     readonly overflowPunctuation?: boolean;
     /** Character scaling percentage (e.g., 200 for 200%) */
     readonly scale?: number;
     /**
-     * This element specifies whether inter-character spacing shall automatically be adjusted between regions of numbers and regions of East Asian text in the current paragraph. These regions shall be determined by the Unicode character values of the text content within the paragraph.
-     * This only works in Microsoft Word. It is not part of the ECMA-376 OOXML standard.
-     */
-    readonly autoSpaceEastAsianText?: boolean;
-    /**
-     * Run properties to apply to all runs in the paragraph.
+     * Run properties of the paragraph mark, the ¶ that Word shows at the end of the paragraph with formatting marks on.
+     * They format the mark, not the paragraph's runs. Give them a `revision` to track a change to them.
      * Reference: ECMA-376, 3rd Edition (June, 2011), Fundamentals and Markup Language Reference § 17.3.1.29.
      */
     readonly run?: IParagraphRunOptions;
 } & IParagraphStylePropertiesOptions;
 
-export type IParagraphPropertiesChangeOptions = IChangedAttributesProperties & IParagraphPropertiesOptionsBase;
+/**
+ * Options for a paragraph properties revision (`w:pPrChange`): who made the change, when, and the paragraph's
+ * properties before it.
+ */
+export type IParagraphPropertiesChangeOptions = IChangedAttributesProperties &
+    Omit<IParagraphPropertiesOptionsBase, "run"> & {
+        /**
+         * @deprecated Has no effect. The properties a revision keeps (`w:pPr` in `w:pPrChange`, a `CT_PPrBase`) have no
+         * run properties. To keep the earlier run properties of the paragraph mark, give the paragraph's own `run` a
+         * `revision`, which writes them as `w:rPrChange`. docx used to write them as `w:rPr` inside `w:pPrChange`, where
+         * the schema doesn't allow it.
+         */
+        readonly run?: IParagraphRunOptions;
+    };
 
 /**
  * Options for configuring paragraph properties.
@@ -140,6 +216,61 @@ export type IParagraphPropertiesOptions = {
     readonly revision?: IParagraphPropertiesChangeOptions;
     readonly includeIfEmpty?: boolean;
 } & IParagraphPropertiesOptionsBase;
+
+/**
+ * Options that control how a {@link ParagraphProperties} element is assembled, as opposed to what it contains.
+ */
+export type IParagraphPropertiesConfig = {
+    /**
+     * Whether `bullet` and `numbering` paragraphs that do not name a style of their own are given
+     * Word's built-in `ListParagraph` style through an implicit `w:pStyle`.
+     *
+     * This is the default for document paragraphs, so that list items pick up the built-in list formatting.
+     * Paragraph style, numbering level and document default definitions must pass `false`: a `w:pStyle`
+     * inside a definition is not how a definition inherits from another style (that is `basedOn`), and
+     * Word has been observed to fall back to `ListParagraph` instead of applying the custom style when it finds one there.
+     *
+     * @default true
+     */
+    readonly implicitListParagraphStyle?: boolean;
+    /**
+     * Whether the paragraph has a place in the order of its part's lists, where a `numbering.restart` starts its list
+     * again for it and the paragraphs after it.
+     *
+     * This is the default for document paragraphs. Paragraph style, numbering level and document default definitions,
+     * and the earlier formatting a revision keeps, must pass `false`: they are not where the list is in the part, so they
+     * leave `restart` out and do not move the paragraphs after them onto another list.
+     *
+     * @default true
+     */
+    readonly inListOrder?: boolean;
+};
+
+/**
+ * The restarted list that paragraphs leaving out `instance` are in, by list reference, for each part being written, as
+ * the id of the restart. A paragraph that restarts a list moves the paragraphs after it in the part onto its own list,
+ * and before any does, they are in instance 0. Each part is written
+ * with a context of its own, so the lists of one part, or of the same part written again, start from the first list.
+ */
+const currentRestartedLists = new WeakMap<IContext, ReadonlyMap<string, number>>();
+
+const restartedListIds = uniqueNumericIdCreator();
+
+type AlignmentValue = (typeof AlignmentType)[keyof typeof AlignmentType];
+
+/**
+ * The alignment to write for each side of the page in a right-to-left paragraph.
+ *
+ * Word and LibreOffice read `w:jc` `left` and `right` as the start and end of the paragraph, the same as
+ * `start` and `end` (ISO/IEC 29500-4 maps the transitional `left` and `right` onto the strict `start` and `end`,
+ * and [MS-OE376] 2.3.1.13 notes the same for Word 2007). So in a `w:bidi` paragraph `left` lands on the right
+ * side of the page. Swapping keeps `AlignmentType.LEFT` and `AlignmentType.RIGHT` on the side of the page they name.
+ * `left` and `right` are written rather than `end` and `start` because Word 2007 does not know `start` and `end`.
+ */
+const RIGHT_TO_LEFT_ALIGNMENTS: Partial<Record<AlignmentValue, AlignmentValue>> = {
+    left: "right",
+    right: "left",
+};
 
 /**
  * Represents paragraph properties (pPr) in a WordprocessingML document.
@@ -246,34 +377,42 @@ export type IParagraphPropertiesOptions = {
  * ```
  */
 export class ParagraphProperties extends IgnoreIfEmptyXmlComponent {
-    // eslint-disable-next-line functional/prefer-readonly-type
-    private readonly numberingReferences: { readonly reference: string; readonly instance: number }[] = [];
+    private readonly numbering?: {
+        readonly reference: string;
+        readonly level: number;
+        readonly instance?: number;
+        /** The id of the restart, for a paragraph that restarts its list */
+        readonly restartedListId?: number;
+        readonly definition?: NumberingDefinition;
+    };
+    /** The paragraph's `w:numPr`, which is written again with its list's id each time the paragraph is written */
+    private numberProperties?: NumberProperties;
 
-    public constructor(options?: IParagraphPropertiesOptions) {
+    /**
+     * Creates paragraph properties.
+     *
+     * @param options - The paragraph formatting to emit
+     * @param config - Controls how the element is assembled; see {@link IParagraphPropertiesConfig}
+     */
+    public constructor(
+        options?: IParagraphPropertiesOptions,
+        { implicitListParagraphStyle = true, inListOrder = true }: IParagraphPropertiesConfig = {},
+    ) {
         super("w:pPr", options?.includeIfEmpty);
 
         if (!options) {
             return this;
         }
 
-        if (options.heading) {
-            this.push(createParagraphStyle(options.heading));
-        }
-
-        if (options.bullet) {
-            this.push(createParagraphStyle("ListParagraph"));
-        }
-
-        if (options.numbering) {
-            if (!options.style && !options.heading) {
-                if (!options.numbering.custom) {
-                    this.push(createParagraphStyle("ListParagraph"));
-                }
-            }
-        }
-
+        // A paragraph has one style: CT_PPrBase has one w:pStyle. With both `style` and `heading`, Word applied the last of
+        // the two docx wrote, `style`, so `style` takes the place of `heading`. A list paragraph with neither is given
+        // ListParagraph
         if (options.style) {
             this.push(createParagraphStyle(options.style));
+        } else if (options.heading) {
+            this.push(createParagraphStyle(options.heading));
+        } else if (implicitListParagraphStyle && (options.bullet || (options.numbering && !options.numbering.custom))) {
+            this.push(createParagraphStyle("ListParagraph"));
         }
 
         if (options.keepNext !== undefined) {
@@ -297,38 +436,42 @@ export class ParagraphProperties extends IgnoreIfEmptyXmlComponent {
         }
 
         if (options.bullet) {
-            this.push(new NumberProperties(1, options.bullet.level));
+            // The bullet list's id is written as a placeholder, as it comes after those of the document's external numbering
+            this.push(new NumberProperties(listKey(BULLET_LIST_REFERENCE, 0), options.bullet.level));
         }
 
         if (options.numbering) {
-            this.numberingReferences.push({
-                reference: options.numbering.reference,
-                instance: options.numbering.instance ?? 0,
-            });
+            const { reference: list, instance, level, restart } = options.numbering;
+            const reference = typeof list === "string" ? list : list.reference;
+            const numberProperties = new NumberProperties(listKey(reference, instance ?? 0), level);
+            this.numbering = {
+                reference,
+                level,
+                instance,
+                restartedListId: restart && inListOrder && instance === undefined ? restartedListIds() : undefined,
+                definition: typeof list === "string" ? undefined : list,
+            };
+            this.numberProperties = numberProperties;
 
-            this.push(new NumberProperties(`${options.numbering.reference}-${options.numbering.instance ?? 0}`, options.numbering.level));
+            this.push(numberProperties);
         } else if (options.numbering === false) {
             this.push(new NumberProperties(0, 0));
         }
 
-        if (options.border) {
-            this.push(new Border(options.border));
+        if (options.suppressLineNumbers !== undefined) {
+            this.push(new OnOffElement("w:suppressLineNumbers", options.suppressLineNumbers));
         }
 
+        // A paragraph has one w:pBdr, and the thematic break's line is its bottom border, so with `border` it's written
+        // with `border`'s other sides, in place of `border.bottom`
         if (options.thematicBreak) {
-            this.push(new ThematicBreak());
+            this.push(new ThematicBreak(options.border));
+        } else if (options.border) {
+            this.push(new Border(options.border));
         }
 
         if (options.shading) {
             this.push(createShading(options.shading));
-        }
-
-        if (options.wordWrap) {
-            this.push(createWordWrap());
-        }
-
-        if (options.overflowPunctuation) {
-            this.push(new OnOffElement("w:overflowPunct", options.overflowPunctuation));
         }
 
         /**
@@ -348,6 +491,22 @@ export class ParagraphProperties extends IgnoreIfEmptyXmlComponent {
          *  FIX - END
          */
 
+        if (options.wordWrap) {
+            this.push(createWordWrap());
+        }
+
+        if (options.overflowPunctuation) {
+            this.push(new OnOffElement("w:overflowPunct", options.overflowPunctuation));
+        }
+
+        if (options.autoSpaceLatinAndEastAsianText !== undefined) {
+            this.push(new OnOffElement("w:autoSpaceDE", options.autoSpaceLatinAndEastAsianText));
+        }
+
+        if (options.autoSpaceEastAsianText !== undefined) {
+            this.push(new OnOffElement("w:autoSpaceDN", options.autoSpaceEastAsianText));
+        }
+
         if (options.bidirectional !== undefined) {
             this.push(new OnOffElement("w:bidi", options.bidirectional));
         }
@@ -365,19 +524,11 @@ export class ParagraphProperties extends IgnoreIfEmptyXmlComponent {
         }
 
         if (options.alignment) {
-            this.push(createAlignment(options.alignment));
+            this.push(createAlignment((options.bidirectional && RIGHT_TO_LEFT_ALIGNMENTS[options.alignment]) || options.alignment));
         }
 
         if (options.outlineLevel !== undefined) {
             this.push(createOutlineLevel(options.outlineLevel));
-        }
-
-        if (options.suppressLineNumbers !== undefined) {
-            this.push(new OnOffElement("w:suppressLineNumbers", options.suppressLineNumbers));
-        }
-
-        if (options.autoSpaceEastAsianText !== undefined) {
-            this.push(new OnOffElement("w:autoSpaceDN", options.autoSpaceEastAsianText));
         }
 
         if (options.run) {
@@ -399,25 +550,98 @@ export class ParagraphProperties extends IgnoreIfEmptyXmlComponent {
     }
 
     /**
+     * Adds the section properties (`w:sectPr`) of the section this paragraph ends.
+     *
+     * They go after the paragraph's run properties and before its revision (`w:pPrChange`),
+     * the order CT_PPr gives them.
+     *
+     * @param sectionProperties - The properties of the section the paragraph ends
+     */
+    public addSectionProperties(sectionProperties: SectionProperties): void {
+        const revisionIndex = this.root.findIndex((item) => item instanceof ParagraphPropertiesChange);
+        if (revisionIndex === -1) {
+            this.root.push(sectionProperties);
+            return;
+        }
+        this.root.splice(revisionIndex, 0, sectionProperties);
+    }
+
+    /**
+     * Removes the section properties added with {@link addSectionProperties}.
+     *
+     * @param sectionProperties - The properties of the section to remove
+     */
+    public removeSectionProperties(sectionProperties: SectionProperties): void {
+        const index = this.root.indexOf(sectionProperties);
+        if (index !== -1) {
+            this.root.splice(index, 1);
+        }
+    }
+
+    /**
      * Prepares the paragraph properties for XML serialization.
      *
-     * This method creates concrete numbering instances for any numbering references
-     * before the properties are converted to XML.
+     * This method works out which list instance a numbered paragraph is in, from where it is in its part when it
+     * leaves out `instance`, and creates the concrete numbering instance for it before the properties are converted to XML.
      *
      * @param context - The XML context containing document and file information
      * @returns The prepared XML object, or undefined if the component should be ignored
      */
     public prepForXml(context: IContext): IXmlableObject | undefined {
-        if (!(context.viewWrapper instanceof FontWrapper)) {
-            for (const reference of this.numberingReferences) {
-                context.file.Numbering.createConcreteNumberingInstance(reference.reference, reference.instance);
+        if (this.numbering) {
+            const { reference, level, instance = 0, definition } = this.numbering;
+            const restartedListId =
+                this.numbering.instance === undefined
+                    ? (this.numbering.restartedListId ?? currentRestartedLists.get(context)?.get(reference))
+                    : undefined;
+
+            if (!(context.viewWrapper instanceof FontWrapper)) {
+                context.file.Numbering.createConcreteNumberingInstance(reference, instance, definition, restartedListId);
             }
+
+            // The paragraph's place in its part's lists is only known now, so its list id is written for it here. It can
+            // differ each time the paragraph is written, such as in another part, so the last one written is replaced
+            const numberProperties = new NumberProperties(listKey(reference, instance, restartedListId), level);
+            this.root.splice(this.root.indexOf(this.numberProperties!), 1, numberProperties);
+            // eslint-disable-next-line functional/immutable-data
+            this.numberProperties = numberProperties;
         }
 
-        return super.prepForXml(context);
+        const result = super.prepForXml(context);
+
+        // Only once the paragraph's own properties are written, so the earlier formatting a revision keeps is still in the
+        // list the paragraph was in before it restarted, and only the paragraphs after it are moved onto the new list
+        if (this.numbering?.restartedListId !== undefined) {
+            currentRestartedLists.set(
+                context,
+                new Map([...(currentRestartedLists.get(context) ?? []), [this.numbering.reference, this.numbering.restartedListId]]),
+            );
+        }
+
+        return result;
     }
 }
 
+/**
+ * Represents a paragraph properties revision (`w:pPrChange`): the paragraph's properties before a tracked change.
+ *
+ * The properties it keeps are a `CT_PPrBase`, which, unlike the paragraph's own `CT_PPr`, has no run properties, so
+ * `run` is left out of them. The earlier run properties of the paragraph mark are kept with its current ones, as the
+ * `w:rPrChange` that `revision` of the paragraph's `run` writes.
+ *
+ * ## XSD Schema
+ * ```xml
+ * <xsd:complexType name="CT_PPrChange">
+ *   <xsd:complexContent>
+ *     <xsd:extension base="CT_TrackChange">
+ *       <xsd:sequence>
+ *         <xsd:element name="pPr" type="CT_PPrBase" minOccurs="1"/>
+ *       </xsd:sequence>
+ *     </xsd:extension>
+ *   </xsd:complexContent>
+ * </xsd:complexType>
+ * ```
+ */
 export class ParagraphPropertiesChange extends XmlComponent {
     public constructor(options: IParagraphPropertiesChangeOptions) {
         super("w:pPrChange");
@@ -429,6 +653,6 @@ export class ParagraphPropertiesChange extends XmlComponent {
             }),
         );
         // pPr is required (minOccurs="1") even if empty
-        this.root.push(new ParagraphProperties({ ...options, includeIfEmpty: true }));
+        this.root.push(new ParagraphProperties({ ...options, run: undefined, includeIfEmpty: true }, { inListOrder: false }));
     }
 }

@@ -9,6 +9,7 @@
  *
  * @module
  */
+import { fillPartPageNumbers } from "@file/document/body/page-numbers";
 import type { FileChild } from "@file/file-child";
 import { Relationships } from "@file/relationships";
 import { type IContext, type IXmlableObject, XmlAttributeComponent, XmlComponent } from "@file/xml-components";
@@ -37,6 +38,8 @@ export type ICommentOptions = {
     readonly parentId?: number;
     /** Whether the comment thread is marked as resolved */
     readonly resolved?: boolean;
+    /** Stable comment id written to word/commentsIds.xml (w16cid:durableId). Preserved by Word across edits, unlike w:id. */
+    readonly durableId?: string;
 };
 
 /**
@@ -72,6 +75,7 @@ class CommentRangeAttributes extends XmlAttributeComponent<{ readonly id: number
  * @internal
  */
 class RootCommentsAttributes extends XmlAttributeComponent<{
+    readonly "xmlns:wpc"?: string;
     readonly "xmlns:cx"?: string;
     readonly "xmlns:cx1"?: string;
     readonly "xmlns:cx2"?: string;
@@ -103,8 +107,10 @@ class RootCommentsAttributes extends XmlAttributeComponent<{
     readonly "xmlns:wpi"?: string;
     readonly "xmlns:wne"?: string;
     readonly "xmlns:wps"?: string;
+    readonly "mc:Ignorable"?: string;
 }> {
     protected readonly xmlKeys = {
+        "xmlns:wpc": "xmlns:wpc",
         "xmlns:cx": "xmlns:cx",
         "xmlns:cx1": "xmlns:cx1",
         "xmlns:cx2": "xmlns:cx2",
@@ -136,6 +142,7 @@ class RootCommentsAttributes extends XmlAttributeComponent<{
         "xmlns:wpi": "xmlns:wpi",
         "xmlns:wne": "xmlns:wne",
         "xmlns:wps": "xmlns:wps",
+        "mc:Ignorable": "mc:Ignorable",
     };
 }
 
@@ -162,6 +169,9 @@ class RootCommentsAttributes extends XmlAttributeComponent<{
  * ```
  */
 export class CommentRangeStart extends XmlComponent {
+    // Only in the type: with no members of its own, any component, such as a Paragraph, would type check as one
+    declare private readonly brand: "CommentRangeStart";
+
     public constructor(id: number) {
         super("w:commentRangeStart");
 
@@ -192,6 +202,9 @@ export class CommentRangeStart extends XmlComponent {
  * ```
  */
 export class CommentRangeEnd extends XmlComponent {
+    // Only in the type: with no members of its own, any component, such as a Paragraph, would type check as one
+    declare private readonly brand: "CommentRangeEnd";
+
     public constructor(id: number) {
         super("w:commentRangeEnd");
 
@@ -222,6 +235,9 @@ export class CommentRangeEnd extends XmlComponent {
  * ```
  */
 export class CommentReference extends XmlComponent {
+    // Only in the type: with no members of its own, any component, such as a Paragraph, would type check as one
+    declare private readonly brand: "CommentReference";
+
     public constructor(id: number) {
         super("w:commentReference");
 
@@ -263,6 +279,9 @@ export class CommentReference extends XmlComponent {
  * ```
  */
 export class Comment extends XmlComponent {
+    // Only in the type: its own member is optional, so without this, any component, such as a Paragraph, would type
+    // check as one
+    declare private readonly brand: "Comment";
     private readonly paraId?: string;
 
     public constructor({ id, initials, author, date = new Date(), children }: ICommentOptions, paraId?: string) {
@@ -330,6 +349,16 @@ export type ICommentThreadData = {
 };
 
 /**
+ * Comment id data for a single comment, used to build commentsIds.xml.
+ */
+export type ICommentIdData = {
+    /** 8-character uppercase hex identifier linking to w14:paraId on the comment's paragraph */
+    readonly paraId: string;
+    /** Stable comment id preserved by Word across edits (maps to w16cid:durableId) */
+    readonly durableId: string;
+};
+
+/**
  * Converts a comment ID to a deterministic 8-character uppercase hex paraId.
  */
 export const commentIdToParaId = (id: number): string => (id + 1).toString(16).toUpperCase().padStart(8, "0");
@@ -375,12 +404,17 @@ export const commentIdToParaId = (id: number): string => (id + 1).toString(16).t
 export class Comments extends XmlComponent {
     private readonly relationships: Relationships;
     private readonly threadData?: readonly ICommentThreadData[];
+    private readonly commentIdsData?: readonly ICommentIdData[];
+    private readonly isEmpty: boolean;
 
     public constructor({ children }: ICommentsOptions) {
         super("w:comments");
 
+        this.isEmpty = children.length === 0;
+
         this.root.push(
             new RootCommentsAttributes({
+                "xmlns:wpc": "http://schemas.microsoft.com/office/word/2010/wordprocessingCanvas",
                 "xmlns:cx": "http://schemas.microsoft.com/office/drawing/2014/chartex",
                 "xmlns:cx1": "http://schemas.microsoft.com/office/drawing/2015/9/8/chartex",
                 "xmlns:cx2": "http://schemas.microsoft.com/office/drawing/2015/10/21/chartex",
@@ -412,25 +446,38 @@ export class Comments extends XmlComponent {
                 "xmlns:wpi": "http://schemas.microsoft.com/office/word/2010/wordprocessingInk",
                 "xmlns:wne": "http://schemas.microsoft.com/office/word/2006/wordml",
                 "xmlns:wps": "http://schemas.microsoft.com/office/word/2010/wordprocessingShape",
+                // The comments' paragraphs have w14:paraId and w14:textId, which applications that don't know them skip
+                "mc:Ignorable": "w14 w15 wp14",
             }),
         );
 
-        // When any comment uses parentId, generate paraIds for all comments
-        // and build threadData for CommentsExtended (commentsExtended.xml)
+        // Generate paraIds for all comments when reply threading is active (parentId)
+        // or any comment carries a durableId. paraIds back both commentsExtended.xml
+        // (threading) and commentsIds.xml (durable ids).
         const hasThreading = children.some((child) => child.parentId !== undefined);
+        const hasDurableIds = children.some((child) => child.durableId !== undefined);
 
-        if (hasThreading) {
+        if (hasThreading || hasDurableIds) {
             const idToParaId = new Map<number, string>(children.map((child) => [child.id, commentIdToParaId(child.id)]));
 
             for (const child of children) {
                 this.root.push(new Comment(child, idToParaId.get(child.id)));
             }
 
-            this.threadData = children.map((child) => ({
-                paraId: idToParaId.get(child.id)!,
-                parentParaId: child.parentId !== undefined ? idToParaId.get(child.parentId) : undefined,
-                done: child.resolved,
-            }));
+            if (hasThreading) {
+                this.threadData = children.map((child) => ({
+                    paraId: idToParaId.get(child.id)!,
+                    parentParaId: child.parentId !== undefined ? idToParaId.get(child.parentId) : undefined,
+                    done: child.resolved,
+                }));
+            }
+
+            if (hasDurableIds) {
+                this.commentIdsData = children.map((child) => ({
+                    paraId: idToParaId.get(child.id)!,
+                    durableId: child.durableId ?? idToParaId.get(child.id)!,
+                }));
+            }
         } else {
             for (const child of children) {
                 this.root.push(new Comment(child));
@@ -447,5 +494,25 @@ export class Comments extends XmlComponent {
     /** Thread data for commentsExtended.xml, or undefined when no comments use parentId. */
     public get ThreadData(): readonly ICommentThreadData[] | undefined {
         return this.threadData;
+    }
+
+    /** Comment id data for commentsIds.xml, or undefined when no comments carry a durableId. */
+    public get CommentIdsData(): readonly ICommentIdData[] | undefined {
+        return this.commentIdsData;
+    }
+
+    /** Whether there are no comments, in which case the document has no comments.xml part. */
+    public get IsEmpty(): boolean {
+        return this.isEmpty;
+    }
+
+    /**
+     * Formats the comments, with the page numbers worked out for their document written into their fields, when the
+     * document's body is written with an estimate of its pages.
+     */
+    public override prepForXml(context: IContext): IXmlableObject | undefined {
+        const xml = super.prepForXml(context);
+        fillPartPageNumbers(xml, context);
+        return xml;
     }
 }

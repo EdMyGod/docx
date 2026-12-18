@@ -2,7 +2,12 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { IViewWrapper } from "@file/document-wrapper";
 import type { File } from "@file/file";
-import { Paragraph, TextRun } from "@file/paragraph";
+import type { FileChild } from "@file/file-child";
+import { FootnoteReferenceRun } from "@file/footnotes/footnote/run/reference-run";
+import { Bookmark, ConcreteHyperlink, Paragraph, type ParagraphChild, TextRun } from "@file/paragraph";
+import { WpsShapeRun } from "@file/paragraph/run/wps-shape-run";
+import { Table, TableCell, TableRow } from "@file/table";
+import type { XmlElement as Element } from "@util/xml";
 
 import { PatchType } from "./from-docx";
 import { replacer } from "./replacer";
@@ -675,7 +680,7 @@ describe("replacer", () => {
                 // cspell:enable
                 patch: {
                     type: PatchType.PARAGRAPH,
-                    children: [new Paragraph("Lorem ipsum paragraph")],
+                    children: [new TextRun("Lorem ipsum paragraph")],
                 },
                 patchText: "{{address}}",
                 context: {
@@ -821,6 +826,630 @@ describe("replacer", () => {
             // Verify the rendered text is correct
             const paragraphs = traverse(json);
             expect(paragraphs[0].text).to.equal("AXBCYD");
+        });
+
+        describe("document type with the placeholder in more than one paragraph", () => {
+            const createParagraph = (text: string) => ({
+                type: "element",
+                name: "w:p",
+                elements: [
+                    {
+                        type: "element",
+                        name: "w:r",
+                        elements: [{ type: "element", name: "w:t", elements: [{ type: "text", text }] }],
+                    },
+                ],
+            });
+
+            const replaceWithTwoParagraphs = (json: Element) =>
+                replacer({
+                    json,
+                    patch: {
+                        type: PatchType.DOCUMENT,
+                        children: [new Paragraph("INSERTED"), new Paragraph("tail")],
+                    },
+                    patchText: "{{ph}}",
+                    context: {
+                        file: {} as unknown as File,
+                        viewWrapper: { Relationships: {} } as unknown as IViewWrapper,
+                        stack: [],
+                    },
+                });
+
+            it("should replace every occurrence once and keep the content between them", () => {
+                const json = {
+                    elements: [
+                        {
+                            type: "element",
+                            name: "w:body",
+                            elements: [
+                                createParagraph("HEADING ONE"),
+                                createParagraph("{{ph}}"),
+                                createParagraph("HEADING TWO"),
+                                createParagraph("{{ph}}"),
+                            ],
+                        },
+                    ],
+                };
+
+                const { didFindOccurrence } = replaceWithTwoParagraphs(json);
+
+                expect(didFindOccurrence).toBe(true);
+                expect(traverse(json).map((p) => p.text)).to.deep.equal([
+                    "HEADING ONE",
+                    "INSERTED",
+                    "tail",
+                    "HEADING TWO",
+                    "INSERTED",
+                    "tail",
+                ]);
+            });
+
+            it("should replace occurrences at different depths", () => {
+                const cell = { type: "element", name: "w:tc", elements: [createParagraph("{{ph}}")] };
+                const body = {
+                    type: "element",
+                    name: "w:body",
+                    elements: [
+                        createParagraph("{{ph}}"),
+                        {
+                            type: "element",
+                            name: "w:tbl",
+                            elements: [{ type: "element", name: "w:tr", elements: [cell] }],
+                        },
+                        createParagraph("END"),
+                    ],
+                };
+
+                replaceWithTwoParagraphs({ elements: [body] });
+
+                expect(body.elements.map((e) => e.name)).to.deep.equal(["w:p", "w:p", "w:tbl", "w:p"]);
+                expect(traverse({ elements: [cell] }).map((p) => p.text)).to.deep.equal(["INSERTED", "tail"]);
+                expect(traverse({ elements: [body] }).map((p) => p.text)).to.deep.equal(["INSERTED", "tail", "END", "INSERTED", "tail"]);
+            });
+
+            it("should replace a paragraph that contains another occurrence, such as in a text box", () => {
+                const textBoxRun = {
+                    type: "element",
+                    name: "w:r",
+                    elements: [{ type: "element", name: "w:txbxContent", elements: [createParagraph("{{ph}}")] }],
+                };
+                const outerParagraph = { type: "element", name: "w:p", elements: [...createParagraph("{{ph}}").elements, textBoxRun] };
+                const body = { type: "element", name: "w:body", elements: [outerParagraph, createParagraph("END")] };
+
+                replaceWithTwoParagraphs({ elements: [body] });
+
+                expect(traverse({ elements: [body] }).map((p) => p.text)).to.deep.equal(["INSERTED", "tail", "END"]);
+            });
+
+            it("should not patch an occurrence inside a paragraph that is replaced, as it would be thrown away", () => {
+                const textBoxRun = {
+                    type: "element",
+                    name: "w:r",
+                    elements: [{ type: "element", name: "w:txbxContent", elements: [createParagraph("{{ph}}")] }],
+                };
+                const outerParagraph = { type: "element", name: "w:p", elements: [...createParagraph("{{ph}}").elements, textBoxRun] };
+
+                replaceWithTwoParagraphs({ elements: [{ type: "element", name: "w:body", elements: [outerParagraph] }] });
+
+                // The replaced paragraph is no longer in the document, and its text box was left alone
+                expect(traverse({ elements: [textBoxRun] }).map((p) => p.text)).to.deep.equal(["{{ph}}"]);
+            });
+        });
+
+        describe("document type in a table cell", () => {
+            const createParagraph = (text: string): Element => ({
+                type: "element",
+                name: "w:p",
+                elements: [
+                    { type: "element", name: "w:r", elements: [{ type: "element", name: "w:t", elements: [{ type: "text", text }] }] },
+                ],
+            });
+
+            // Patches the placeholder in a cell with these paragraphs, and returns the names of the cell's elements
+            const patchCell = (cellElements: readonly Element[], children: readonly FileChild[]): readonly (string | undefined)[] => {
+                const cell: Element = { type: "element", name: "w:tc", elements: [...cellElements] };
+                replacer({
+                    json: {
+                        elements: [{ type: "element", name: "w:tbl", elements: [{ type: "element", name: "w:tr", elements: [cell] }] }],
+                    },
+                    patch: { type: PatchType.DOCUMENT, children },
+                    patchText: "{{ph}}",
+                    context: { file: {} as unknown as File, viewWrapper: { Relationships: {} } as unknown as IViewWrapper, stack: [] },
+                });
+                return cell.elements!.map((e) => e.name);
+            };
+
+            const TABLE = new Table({ rows: [new TableRow({ children: [new TableCell({ children: [new Paragraph("A")] })] })] });
+
+            it("should end the cell with a paragraph when a table replaces its last paragraph, as Word requires", () => {
+                expect(patchCell([createParagraph("{{ph}}")], [TABLE])).to.deep.equal(["w:tbl", "w:p"]);
+            });
+
+            it("should leave a paragraph in the cell when nothing replaces its only paragraph", () => {
+                expect(patchCell([createParagraph("{{ph}}")], [])).to.deep.equal(["w:p"]);
+            });
+
+            it("should not add a paragraph when the patch ends with one, or the cell's last paragraph isn't replaced", () => {
+                expect(patchCell([createParagraph("{{ph}}")], [TABLE, new Paragraph("B")])).to.deep.equal(["w:tbl", "w:p"]);
+                expect(patchCell([createParagraph("{{ph}}"), createParagraph("B")], [TABLE])).to.deep.equal(["w:tbl", "w:p"]);
+            });
+        });
+
+        describe("paragraph type", () => {
+            const context = {
+                file: {} as unknown as File,
+                viewWrapper: { Relationships: {} } as unknown as IViewWrapper,
+                stack: [],
+            };
+            const createText = (text: string): Element => ({ type: "element", name: "w:t", elements: [{ type: "text", text }] });
+            const createRun = (...elements: readonly Element[]): Element => ({ type: "element", name: "w:r", elements: [...elements] });
+            const createParagraph = (...elements: readonly Element[]): Element => ({
+                type: "element",
+                name: "w:p",
+                elements: [...elements],
+            });
+            const italic: Element = { type: "element", name: "w:rPr", elements: [{ type: "element", name: "w:i" }] };
+
+            const replaceWith = (
+                json: Element,
+                children: readonly ParagraphChild[],
+                options: { readonly keepOriginalStyles?: boolean; readonly recursive?: boolean } = {},
+            ) => replacer({ json, patch: { type: PatchType.PARAGRAPH, children }, patchText: "{{ph}}", context, ...options });
+
+            const textsOf = (json: Element): readonly string[] => traverse(json).map((p) => p.text);
+            const namesOf = (elements: readonly Element[] | undefined): readonly (string | undefined)[] =>
+                (elements ?? []).map((e) => e.name);
+
+            it("should replace an occurrence in a paragraph and one inside it, such as in a text box", () => {
+                const textBoxRun = createRun({
+                    type: "element",
+                    name: "w:txbxContent",
+                    elements: [createParagraph(createRun(createText("{{ph}}")))],
+                });
+                const body: Element = {
+                    type: "element",
+                    name: "w:body",
+                    elements: [createParagraph(createRun(createText("{{ph}}")), textBoxRun), createParagraph(createRun(createText("END")))],
+                };
+
+                replaceWith({ elements: [body] }, [new TextRun("X")]);
+
+                expect(textsOf({ elements: [body] })).to.deep.equal(["X", "END", "X"]);
+            });
+
+            it("should write a run with a footnote reference in its children as runs side by side, not one inside another", () => {
+                const paragraph = createParagraph(createRun(createText("{{ph}}")));
+
+                replaceWith({ elements: [paragraph] }, [new TextRun({ children: ["X", new FootnoteReferenceRun(1)] })]);
+
+                const runs = (paragraph.elements ?? []).filter((element) => element.name === "w:r");
+                expect(runs.flatMap((run) => namesOf(run.elements)))
+                    .to.include("w:footnoteReference")
+                    .and.not.include("w:r");
+                expect(textsOf({ elements: [paragraph] })).to.deep.equal(["X"]);
+            });
+
+            it("should replace every occurrence in a paragraph", () => {
+                const paragraph = createParagraph(createRun(createText("{{ph}} and {{ph}}")));
+
+                replaceWith({ elements: [paragraph] }, [new TextRun("X")]);
+
+                expect(textsOf({ elements: [paragraph] })).to.deep.equal(["X and X"]);
+            });
+
+            it("should only replace the first occurrence in a paragraph if recursive is false", () => {
+                const paragraph = createParagraph(createRun(createText("{{ph}} and {{ph}}")));
+
+                replaceWith({ elements: [paragraph] }, [new TextRun("X")], { recursive: false });
+
+                expect(textsOf({ elements: [paragraph] })).to.deep.equal(["X and {{ph}}"]);
+            });
+
+            it("should not replace the placeholder in the content it inserts", () => {
+                const paragraph = createParagraph(createRun(createText("{{ph}} and {{ph}}")));
+
+                replaceWith({ elements: [paragraph] }, [new TextRun("[{{ph}}]")]);
+
+                expect(textsOf({ elements: [paragraph] })).to.deep.equal(["[{{ph}}] and [{{ph}}]"]);
+            });
+
+            it("should replace a placeholder in the second text of a run", () => {
+                const paragraph = createParagraph(createRun(createText("Name:"), { type: "element", name: "w:tab" }, createText("{{ph}}")));
+
+                replaceWith({ elements: [paragraph] }, [new TextRun("X")]);
+
+                expect(textsOf({ elements: [paragraph] })).to.deep.equal(["Name:X"]);
+            });
+
+            it("should replace the placeholder where it is, when the start of it also comes earlier in the same text", () => {
+                const paragraph = createParagraph(createRun(createText("{{p {{p")), createRun(createText("h}} c")));
+
+                replaceWith({ elements: [paragraph] }, [new TextRun("X")]);
+
+                expect(textsOf({ elements: [paragraph] })).to.deep.equal(["{{p X c"]);
+            });
+
+            it("should keep a ɵ that is in the document's own text", () => {
+                const paragraph = createParagraph(createRun(createText("Latin ɵ letter ")), createRun(createText("{{ph}}")));
+
+                replaceWith({ elements: [paragraph] }, [new TextRun("X")]);
+
+                expect(textsOf({ elements: [paragraph] })).to.deep.equal(["Latin ɵ letter X"]);
+            });
+
+            it("should keep the formatting of the text after the placeholder if keepOriginalStyles is false", () => {
+                const paragraph = createParagraph(createRun(italic, createText("A {{ph}} B")));
+
+                replaceWith({ elements: [paragraph] }, [new TextRun("X")], { keepOriginalStyles: false });
+
+                expect(paragraph.elements!.map((run) => namesOf(run.elements))).to.deep.equal([
+                    ["w:rPr", "w:t"],
+                    ["w:t"],
+                    ["w:rPr", "w:t"],
+                ]);
+            });
+
+            it("should merge the original run properties into a run that has its own, keeping its own", () => {
+                const originalProperties: Element = {
+                    type: "element",
+                    name: "w:rPr",
+                    elements: [
+                        { type: "element", name: "w:i" },
+                        { type: "element", name: "w:color", attributes: { "w:val": "FF0000" } },
+                    ],
+                };
+                const paragraph = createParagraph(createRun(originalProperties, createText("{{ph}}")));
+
+                replaceWith({ elements: [paragraph] }, [new TextRun({ text: "X", bold: true, color: "00FF00" })]);
+
+                const insertedRun = paragraph.elements![1];
+                expect(namesOf(insertedRun.elements)).to.deep.equal(["w:rPr", "w:t"]);
+                expect(insertedRun.elements![0].elements).toMatchObject([
+                    { name: "w:b" },
+                    { name: "w:bCs" },
+                    { name: "w:i" },
+                    { name: "w:color", attributes: { "w:val": "00FF00" } },
+                ]);
+            });
+
+            it("should put the merged run properties in the schema's order, whichever run they come from", () => {
+                const originalProperties: Element = {
+                    type: "element",
+                    name: "w:rPr",
+                    elements: [
+                        { type: "element", name: "w:sz", attributes: { "w:val": "56" } },
+                        { type: "element", name: "w:szCs", attributes: { "w:val": "56" } },
+                    ],
+                };
+                const paragraph = createParagraph(createRun(originalProperties, createText("{{ph}}")));
+
+                replaceWith({ elements: [paragraph] }, [new TextRun({ text: "X", font: "Trebuchet MS", underline: {} })]);
+
+                expect(namesOf(paragraph.elements![1].elements![0].elements)).to.deep.equal(["w:rFonts", "w:sz", "w:szCs", "w:u"]);
+            });
+
+            it("should put Word 2010's run properties after the others, and properties it doesn't know after those", () => {
+                const originalProperties: Element = {
+                    type: "element",
+                    name: "w:rPr",
+                    elements: [
+                        { type: "element", name: "w14:ligatures", attributes: { "w14:val": "standard" } },
+                        { type: "element", name: "w16:unknown" },
+                        { type: "element", name: "w14:textOutline" },
+                        { type: "element", name: "w:lang", attributes: { "w:val": "en-GB" } },
+                    ],
+                };
+                const paragraph = createParagraph(createRun(originalProperties, createText("{{ph}}")));
+
+                replaceWith({ elements: [paragraph] }, [new TextRun({ text: "X", bold: true })]);
+
+                expect(namesOf(paragraph.elements![1].elements![0].elements)).to.deep.equal([
+                    "w:b",
+                    "w:bCs",
+                    "w:lang",
+                    "w14:textOutline",
+                    "w14:ligatures",
+                    "w16:unknown",
+                ]);
+            });
+
+            it("should keep content without a name, such as an XML comment, after the run properties", () => {
+                const originalProperties: Element = {
+                    type: "element",
+                    name: "w:rPr",
+                    elements: [
+                        { type: "comment", comment: "kept" },
+                        { type: "element", name: "w:i" },
+                    ],
+                };
+                const paragraph = createParagraph(createRun(originalProperties, createText("{{ph}}")));
+
+                replaceWith({ elements: [paragraph] }, [new TextRun({ text: "X", bold: true })]);
+
+                expect(paragraph.elements![1].elements![0].elements!.map((e) => e.name ?? e.type)).to.deep.equal([
+                    "w:b",
+                    "w:bCs",
+                    "w:i",
+                    "comment",
+                ]);
+            });
+
+            it("should keep w:rPrChange after the other run properties when merging them", () => {
+                const originalProperties: Element = {
+                    type: "element",
+                    name: "w:rPr",
+                    elements: [
+                        { type: "element", name: "w:i" },
+                        { type: "element", name: "w:rPrChange", attributes: { "w:id": "1", "w:author": "Author" } },
+                    ],
+                };
+                const paragraph = createParagraph(createRun(originalProperties, createText("{{ph}}")));
+
+                replaceWith({ elements: [paragraph] }, [new TextRun({ text: "X", bold: true })]);
+
+                expect(namesOf(paragraph.elements![1].elements![0].elements)).to.deep.equal(["w:b", "w:bCs", "w:i", "w:rPrChange"]);
+            });
+
+            it("should keep a run's own properties when the placeholder's w:rPr is empty", () => {
+                const paragraph = createParagraph(createRun({ type: "element", name: "w:rPr" }, createText("{{ph}}")));
+
+                replaceWith({ elements: [paragraph] }, [new TextRun({ text: "X", bold: true })]);
+
+                expect(namesOf(paragraph.elements![1].elements)).to.deep.equal(["w:rPr", "w:t"]);
+                expect(namesOf(paragraph.elements![1].elements![0].elements)).to.deep.equal(["w:b", "w:bCs"]);
+            });
+
+            it("should give the original run properties to the runs in a hyperlink, not to the hyperlink itself", () => {
+                const paragraph = createParagraph(createRun(italic, createText("{{ph}}")));
+
+                replaceWith({ elements: [paragraph] }, [new ConcreteHyperlink([new TextRun("link")], "rId1")]);
+
+                const hyperlink = paragraph.elements![1];
+                expect(paragraph.elements!.map((e) => [e.name, namesOf(e.elements)])).to.deep.equal([
+                    ["w:r", ["w:rPr", "w:t"]],
+                    ["w:hyperlink", ["w:r"]],
+                    ["w:r", ["w:rPr", "w:t"]],
+                ]);
+                expect(namesOf(hyperlink.elements![0].elements)).to.deep.equal(["w:rPr", "w:t"]);
+                expect(namesOf(hyperlink.elements![0].elements![0].elements)).to.deep.equal(["w:i"]);
+            });
+
+            it("should keep the properties a run in a hyperlink sets itself, such as its color", () => {
+                const paragraph = createParagraph(
+                    createRun(
+                        {
+                            type: "element",
+                            name: "w:rPr",
+                            elements: [
+                                { type: "element", name: "w:color", attributes: { "w:val": "FF0000" } },
+                                { type: "element", name: "w:sz", attributes: { "w:val": "56" } },
+                            ],
+                        },
+                        createText("{{ph}}"),
+                    ),
+                );
+
+                replaceWith({ elements: [paragraph] }, [
+                    new ConcreteHyperlink([new TextRun({ text: "link", color: "0563C1", underline: {} })], "rId1"),
+                ]);
+
+                expect(paragraph.elements![1].elements![0].elements![0].elements).toMatchObject([
+                    { name: "w:color", attributes: { "w:val": "0563C1" } },
+                    { name: "w:sz", attributes: { "w:val": "56" } },
+                    { name: "w:u" },
+                ]);
+            });
+
+            it("should leave content without runs, such as a bookmark's start and end, as it is", () => {
+                const paragraph = createParagraph(createRun(italic, createText("{{ph}}")));
+
+                replaceWith({ elements: [paragraph] }, [new Bookmark({ id: "anchor", children: [new TextRun("here")] })]);
+
+                expect(paragraph.elements!.map((e) => [e.name, namesOf(e.elements)])).to.deep.equal([
+                    ["w:r", ["w:rPr", "w:t"]],
+                    ["w:bookmarkStart", []],
+                    ["w:r", ["w:rPr", "w:t"]],
+                    ["w:bookmarkEnd", []],
+                    ["w:r", ["w:rPr", "w:t"]],
+                ]);
+            });
+
+            it("should leave the runs in an inserted run's text box as they are", () => {
+                const paragraph = createParagraph(createRun(italic, createText("{{ph}}")));
+
+                replaceWith({ elements: [paragraph] }, [
+                    new WpsShapeRun({ type: "wps", children: [new Paragraph("Inside")], transformation: { width: 100, height: 100 } }),
+                ]);
+
+                const runsIn = (element: Element): readonly Element[] =>
+                    (element.elements ?? []).flatMap((e) => (e.name === "w:r" ? [e, ...runsIn(e)] : runsIn(e)));
+                const shapeRun = paragraph.elements![1];
+                expect(namesOf(shapeRun.elements)).to.deep.equal(["w:rPr", "w:drawing"]);
+                expect(runsIn(shapeRun).map((run) => namesOf(run.elements))).to.deep.equal([["w:t"]]);
+            });
+
+            describe("with the placeholder in a link, a content control or a tracked change", () => {
+                const createElement = (name: string, attributes: Element["attributes"], ...elements: readonly Element[]): Element => ({
+                    type: "element",
+                    name,
+                    attributes,
+                    elements: [...elements],
+                });
+                const link = new ConcreteHyperlink([new TextRun("link")], "9");
+                const contentControl = (properties: readonly Element[], ...content: readonly Element[]): Element =>
+                    createElement(
+                        "w:sdt",
+                        undefined,
+                        createElement("w:sdtPr", undefined, ...properties),
+                        createElement("w:sdtContent", undefined, ...content),
+                    );
+                const plainText = createElement("w:text", undefined);
+
+                it("should replace the placeholder where it is, in the element holding its run", () => {
+                    for (const name of ["w:hyperlink", "w:ins", "w:moveTo", "w:smartTag", "w:customXml", "w:fldSimple", "w:dir", "w:bdo"]) {
+                        const holder = createElement(name, undefined, createRun(createText("A {{ph}} B")));
+                        const paragraph = createParagraph(holder);
+
+                        expect(replaceWith({ elements: [paragraph] }, [new TextRun("X")]).didFindOccurrence).to.equal(true);
+
+                        expect(textsOf({ elements: [paragraph] }), name).to.deep.equal(["A X B"]);
+                        expect(namesOf(paragraph.elements), name).to.deep.equal([name]);
+                        expect(namesOf(holder.elements), name).to.deep.equal(["w:r", "w:r", "w:r"]);
+                    }
+                });
+
+                it("should replace the placeholder in a content control's content", () => {
+                    const control = contentControl([], createRun(createText("{{ph}}")));
+                    const paragraph = createParagraph(control);
+
+                    replaceWith({ elements: [paragraph] }, [new TextRun("X")]);
+
+                    expect(textsOf({ elements: [paragraph] })).to.deep.equal(["X"]);
+                    expect(namesOf(control.elements![1].elements)).to.deep.equal(["w:r", "w:r", "w:r"]);
+                });
+
+                it("should replace every occurrence, in the paragraph and in a link, but not one in the content it inserts", () => {
+                    const paragraph = createParagraph(
+                        createRun(createText("{{ph}} and ")),
+                        createElement("w:hyperlink", undefined, createRun(createText("{{ph}}"))),
+                        createElement("w:ins", undefined, createRun(createText(" and {{ph}}"))),
+                    );
+
+                    replaceWith({ elements: [paragraph] }, [new TextRun("[{{ph}}]")]);
+
+                    expect(textsOf({ elements: [paragraph] })).to.deep.equal(["[{{ph}}] and [{{ph}}] and [{{ph}}]"]);
+                });
+
+                it("should replace a placeholder that starts in the paragraph and ends in a tracked insertion, where it starts", () => {
+                    const insertion = createElement("w:ins", { "w:id": "1" }, createRun(createText("h}} after")));
+                    const paragraph = createParagraph(createRun(createText("Before {{p")), insertion);
+
+                    replaceWith({ elements: [paragraph] }, [new TextRun("X")]);
+
+                    expect(textsOf({ elements: [paragraph] })).to.deep.equal(["Before X after"]);
+                    expect(namesOf(paragraph.elements)).to.deep.equal(["w:r", "w:r", "w:r", "w:ins"]);
+                });
+
+                it("should take a link out of a tracked insertion, which can't hold it, giving the insertion after it an id nothing else has", () => {
+                    const insertion = createElement(
+                        "w:ins",
+                        { "w:id": "1", "w:author": "A" },
+                        createRun(createText("Dear ")),
+                        createRun(createText("{{ph}}, welcome")),
+                    );
+                    const paragraph = createParagraph(insertion, createElement("w:bookmarkStart", { "w:id": "7", "w:name": "b" }));
+
+                    replaceWith({ elements: [paragraph] }, [link]);
+
+                    expect(textsOf({ elements: [paragraph] })).to.deep.equal(["Dear link, welcome"]);
+                    expect(paragraph.elements!.map((e) => [e.name, e.attributes])).to.deep.equal([
+                        ["w:ins", { "w:id": "1", "w:author": "A" }],
+                        ["w:hyperlink", { "w:history": "1", "r:id": "rId9" }],
+                        ["w:ins", { "w:id": "8", "w:author": "A" }],
+                        ["w:bookmarkStart", { "w:id": "7", "w:name": "b" }],
+                    ]);
+                    // The runs before the link stay together in the first part
+                    expect(namesOf(paragraph.elements![0].elements)).to.deep.equal(["w:r", "w:r"]);
+                });
+
+                it("should take a link out of a link, so the patch's link takes the place of the template's there", () => {
+                    const paragraph = createParagraph(
+                        createElement("w:hyperlink", { "w:anchor": "top" }, createRun(createText("Go to {{ph}} now"))),
+                    );
+
+                    replaceWith({ elements: [paragraph] }, [link]);
+
+                    expect(textsOf({ elements: [paragraph] })).to.deep.equal(["Go to link now"]);
+                    expect(paragraph.elements!.map((e) => e.attributes)).to.deep.equal([
+                        { "w:anchor": "top" },
+                        { "w:history": "1", "r:id": "rId9" },
+                        { "w:anchor": "top" },
+                    ]);
+                });
+
+                it("should take a link out of a tracked insertion in a link, and then out of the link", () => {
+                    const paragraph = createParagraph(
+                        createElement(
+                            "w:hyperlink",
+                            { "w:anchor": "top" },
+                            createElement("w:ins", { "w:id": "1" }, createRun(createText("{{ph}}"))),
+                        ),
+                    );
+
+                    replaceWith({ elements: [paragraph] }, [link]);
+
+                    expect(paragraph.elements!.map((e) => [e.attributes, namesOf(e.elements)])).to.deep.equal([
+                        [{ "w:anchor": "top" }, ["w:ins"]],
+                        [{ "w:history": "1", "r:id": "rId9" }, ["w:r"]],
+                        [{ "w:anchor": "top" }, ["w:ins"]],
+                    ]);
+                    expect(paragraph.elements!.map((e) => e.elements![0].attributes?.["w:id"])).to.deep.equal(["1", undefined, "2"]);
+                });
+
+                it("should replace a placeholder in a content control without properties, as it needs none", () => {
+                    const control = createElement(
+                        "w:sdt",
+                        undefined,
+                        createElement("w:sdtContent", undefined, createRun(createText("{{ph}}"))),
+                    );
+                    const paragraph = createParagraph(control);
+
+                    replaceWith({ elements: [paragraph] }, [link]);
+
+                    expect(textsOf({ elements: [paragraph] })).to.deep.equal(["link"]);
+                    expect(namesOf(control.elements)).to.deep.equal(["w:sdtContent"]);
+                    expect(namesOf(control.elements![0].elements)).to.deep.equal(["w:r", "w:hyperlink", "w:r"]);
+                });
+
+                it("should make a plain text content control a rich text one when a link is put in it, as Word won't open it otherwise", () => {
+                    const control = contentControl([plainText], createRun(createText("{{ph}}")));
+
+                    replaceWith({ elements: [createParagraph(control)] }, [link]);
+
+                    expect(namesOf(control.elements![0].elements)).to.deep.equal([]);
+                });
+
+                it("should keep a plain text content control when only text, tabs, breaks and bookmarks are put in it", () => {
+                    const control = contentControl([plainText], createRun(createText("{{ph}}")));
+
+                    replaceWith({ elements: [createParagraph(control)] }, [
+                        new TextRun({ text: "X", bold: true, break: 1 }),
+                        new Bookmark({ id: "here", children: [new TextRun("\tY")] }),
+                    ]);
+
+                    expect(namesOf(control.elements![0].elements)).to.deep.equal(["w:text"]);
+                });
+
+                it("should unbind a content control bound to custom XML, so Word doesn't fill the placeholder back in from it", () => {
+                    const binding = createElement("w:dataBinding", {
+                        "w:xpath": "/ns0:root[1]/ns0:name[1]",
+                        "w:storeItemID": "{6E5A1C1B-2B7B-4C55-9E36-7B9C5B0F2A11}",
+                    });
+                    const control = contentControl(
+                        [createElement("w:id", { "w:val": "1" }), binding, plainText],
+                        createRun(createText("{{ph}}")),
+                    );
+
+                    replaceWith({ elements: [createParagraph(control)] }, [new TextRun("X")]);
+
+                    expect(namesOf(control.elements![0].elements)).to.deep.equal(["w:id", "w:text"]);
+                });
+
+                it("should stop a content control showing its placeholder text, giving the content the control's run properties", () => {
+                    const bold: Element = { type: "element", name: "w:rPr", elements: [{ type: "element", name: "w:b" }] };
+                    const control = contentControl(
+                        [createElement("w:showingPlcHdr", undefined), bold, plainText],
+                        createRun(italic, createText("Enter {{ph}}")),
+                    );
+
+                    replaceWith({ elements: [createParagraph(control)] }, [new TextRun("X")]);
+
+                    const runs = control.elements![1].elements!;
+                    expect(namesOf(control.elements![0].elements)).to.deep.equal(["w:rPr", "w:text"]);
+                    expect(runs.map((run) => namesOf(run.elements![0].elements))).to.deep.equal([["w:i"], ["w:b"], ["w:i"]]);
+                });
+            });
         });
     });
 });

@@ -3,13 +3,17 @@
  *
  * @module
  */
-import xml from "xml";
-import { type Element, xml2js } from "xml-js";
 
-import { Formatter } from "@export/formatter";
-import { Text } from "@file/paragraph/run/run-components/text";
+import { type XmlElement as Element, parseXml } from "@util/xml";
 
-const formatter = new Formatter();
+/**
+ * The text of a part, which is UTF-8. A byte order mark at its start is kept, as JSZip, which docx used to unzip with,
+ * kept it.
+ *
+ * @param bytes - The part's bytes
+ * @returns The part's text
+ */
+export const decodeUtf8 = (bytes: Uint8Array): string => new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes);
 
 /**
  * Converts XML string to JSON element structure.
@@ -27,16 +31,15 @@ const formatter = new Formatter();
  * ```
  */
 export const toJson = (xmlData: string): Element => {
-    const xmlObj = xml2js(xmlData, { compact: false, captureSpacesBetweenElements: true }) as Element;
+    const xmlObj = parseXml(xmlData, { keepWhitespaceText: true });
     return xmlObj;
 };
 
 /**
  * Creates text element contents from a text string.
  *
- * Generates the XML element structure for a text node (w:t) by formatting
- * a Text component and extracting its element contents. Used when creating
- * new text runs during replacement operations.
+ * Generates the element contents of a text node (w:t), which are empty for
+ * empty text. Used when creating new text runs during replacement operations.
  *
  * @param text - The text content to wrap in element structure
  * @returns Array of XML elements representing the text
@@ -47,12 +50,7 @@ export const toJson = (xmlData: string): Element => {
  * // Returns XML elements for <w:t>Hello World</w:t>
  * ```
  */
-// eslint-disable-next-line functional/prefer-readonly-type
-export const createTextElementContents = (text: string): Element[] => {
-    const textJson = toJson(xml(formatter.format(new Text({ text }))));
-
-    return textJson.elements![0].elements ?? [];
-};
+export const createTextElementContents = (text: string): Element[] => (text ? [{ type: "text", text }] : []);
 
 /**
  * Adds xml:space="preserve" attribute to an element.
@@ -78,9 +76,41 @@ export const patchSpaceAttribute = (element: Element): Element => ({
 });
 
 /**
+ * An element's name without its namespace prefix, which a document may choose, such as "Relationships" for
+ * `pr:Relationships`.
+ */
+export const localName = (element: Element): string | undefined => element.name?.slice(element.name.indexOf(":") + 1);
+
+/**
+ * The children of the root of one of the package's own parts, its content types or a part's relationships, which can be
+ * added to, with the name to give a new child: its local name in the root's namespace, such as `pr:Relationship` in a
+ * `pr:Relationships`.
+ *
+ * The root is found by its local name, as the Open Packaging Conventions allow it any prefix, though Word, LibreOffice
+ * and docx write none. A part without the root has no children, and what is added to them isn't kept.
+ *
+ * @param part - The part, parsed
+ * @param root - The root's local name
+ */
+export const packageElementsOf = (
+    part: Element,
+    root: "Types" | "Relationships",
+): { readonly elements: Element[]; readonly nameOf: (name: string) => string } => {
+    const element = part.elements?.find((child) => localName(child) === root);
+    if (element === undefined) {
+        return { elements: [], nameOf: (name) => name };
+    }
+    // An empty root, such as <Relationships/>, is given its list of children, so what is added to it is kept
+    // eslint-disable-next-line functional/immutable-data
+    element.elements ??= [];
+    const prefix = element.name!.slice(0, element.name!.indexOf(":") + 1);
+    return { elements: element.elements, nameOf: (name) => `${prefix}${name}` };
+};
+
+/**
  * Retrieves first-level child elements by parent element name.
  *
- * Finds the first element with the specified name and returns its children.
+ * Finds the first element with the specified name and returns its children, which elements can be added to.
  * Used to access collections like relationship elements or content type definitions.
  *
  * @param relationships - The parent XML element to search
@@ -93,6 +123,25 @@ export const patchSpaceAttribute = (element: Element): Element => ({
  * // Returns array of Relationship elements
  * ```
  */
-// eslint-disable-next-line functional/prefer-readonly-type
-export const getFirstLevelElements = (relationships: Element, id: string): Element[] =>
-    relationships.elements?.filter((e) => e.name === id)[0].elements ?? [];
+export const getFirstLevelElements = (relationships: Element, id: string): Element[] => {
+    const parent = relationships.elements?.find((e) => e.name === id);
+    if (parent === undefined) {
+        return [];
+    }
+    // An empty element, such as <Relationships/>, is given its list of children, so what is added to it is kept
+    // eslint-disable-next-line functional/immutable-data
+    parent.elements ??= [];
+    return parent.elements;
+};
+
+/**
+ * Checks the delimiters of a template's placeholders, which must be more than spaces.
+ *
+ * @param delimiters - The delimiters, such as `{{` and `}}`
+ * @throws Error if either delimiter is empty or only spaces
+ */
+export const checkPlaceholderDelimiters = (delimiters: { readonly start: string; readonly end: string } | undefined): void => {
+    if (!delimiters?.start.trim() || !delimiters?.end.trim()) {
+        throw new Error("Both start and end delimiters must be non-empty strings.");
+    }
+};

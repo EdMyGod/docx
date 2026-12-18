@@ -5,16 +5,19 @@
  *
  * @module
  */
+import type { SectionProperties } from "@file/document/body/section-properties/section-properties";
 import { FileChild } from "@file/file-child";
 import type { FootnoteReferenceRun } from "@file/footnotes";
-import type { IContext, IXmlableObject } from "@file/xml-components";
+import type { Textbox } from "@file/textbox";
+import { type IContext, type IXmlableObject, elementOf } from "@file/xml-components";
 import { uniqueId } from "@util/convenience-functions";
 
 import type { CheckBox } from "../checkbox";
 import { TargetModeType } from "../relationships/relationship/relationship";
 import type { DeletedTextRun, InsertedTextRun } from "../track-revision";
 import type { ColumnBreak, PageBreak } from "./formatting/break";
-import { Bookmark, ConcreteHyperlink, ExternalHyperlink, type InternalHyperlink } from "./links";
+import { Bookmark, ConcreteHyperlink, type ExternalHyperlink, type InternalHyperlink } from "./links";
+import { externalHyperlinkTarget } from "./links/external-hyperlink-target";
 import type { Math } from "./math";
 import { type IParagraphPropertiesOptions, ParagraphProperties } from "./properties";
 import {
@@ -27,6 +30,7 @@ import {
     TextRun,
 } from "./run";
 import type { Comment, CommentRangeEnd, CommentRangeStart, CommentReference, Comments } from "./run/comment-run";
+import type { EditableRangeEnd, EditableRangeStart } from "./run/editable-range";
 
 /**
  * The types of children that can be contained within a Paragraph element.
@@ -54,7 +58,10 @@ export type ParagraphChild =
     | CommentRangeStart
     | CommentRangeEnd
     | CommentReference
-    | CheckBox;
+    | EditableRangeStart
+    | EditableRangeEnd
+    | CheckBox
+    | Textbox;
 
 /**
  * Options for creating a Paragraph element.
@@ -107,18 +114,26 @@ export type IParagraphOptions = {
  * ```
  */
 export class Paragraph extends FileChild {
+    /** The options the paragraph was made with. A paragraph made from a string has it as its `text` */
+    public readonly options: IParagraphOptions;
     private readonly properties: ParagraphProperties;
+    private readonly alignment: Pick<IParagraphOptions, "alignment" | "bidirectional">;
+    // The hyperlink each external hyperlink is written as, for each relationship list it was written to
+    private readonly concreteHyperlinks = new Map<ExternalHyperlink, WeakMap<object, ConcreteHyperlink>>();
 
     public constructor(options: string | IParagraphOptions) {
         super("w:p");
+        this.options = typeof options === "string" ? { text: options } : options;
 
         if (typeof options === "string") {
+            this.alignment = {};
             this.properties = new ParagraphProperties({});
             this.root.push(this.properties);
             this.root.push(new TextRun(options));
             return this;
         }
 
+        this.alignment = { alignment: options.alignment, bidirectional: options.bidirectional };
         this.properties = new ParagraphProperties(options);
 
         this.root.push(this.properties);
@@ -130,11 +145,7 @@ export class Paragraph extends FileChild {
         if (options.children) {
             for (const child of options.children) {
                 if (child instanceof Bookmark) {
-                    this.root.push(child.start);
-                    for (const textRun of child.children) {
-                        this.root.push(textRun);
-                    }
-                    this.root.push(child.end);
+                    this.root.push(...child.writtenAs);
                     continue;
                 }
 
@@ -144,21 +155,109 @@ export class Paragraph extends FileChild {
     }
 
     public prepForXml(context: IContext): IXmlableObject | undefined {
-        for (const element of this.root) {
-            if (element instanceof ExternalHyperlink) {
-                const index = this.root.indexOf(element);
-                const concreteHyperlink = new ConcreteHyperlink(element.options.children, uniqueId());
-                context.viewWrapper.Relationships.addRelationship(
-                    concreteHyperlink.linkId,
-                    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink",
-                    element.options.link,
-                    TargetModeType.EXTERNAL,
-                );
-                this.root[index] = concreteHyperlink;
+        // Each external hyperlink is written as a `ConcreteHyperlink` only while the paragraph is written, and the
+        // paragraph's children are put back afterwards. A paragraph written again, to the same part or to another one,
+        // still has its `ExternalHyperlink`, so each part gets the relationship its `r:id` points to
+        const children = [...this.root];
+        for (const [index, element] of children.entries()) {
+            // An external hyperlink is known by its element, so one from another copy of docx gets its relationship too.
+            // Otherwise it is written as itself, `w:externalHyperlink`, which isn't an element of WordprocessingML, and
+            // the link has no relationship to point to
+            if (elementOf(element) === "w:externalHyperlink") {
+                // Only `ExternalHyperlink` writes that element, and its options are the same in every copy of docx, so
+                // reading them from another copy's hyperlink is safe
+                this.root[index] = this.concreteHyperlinkFor(element as ExternalHyperlink, context);
             }
         }
 
-        return super.prepForXml(context);
+        try {
+            return super.prepForXml(context);
+        } finally {
+            for (const [index, element] of children.entries()) {
+                this.root[index] = element;
+            }
+        }
+    }
+
+    /**
+     * The hyperlink an external hyperlink is written as, with its relationship added to the part being written.
+     *
+     * It is made once for each relationship list, so writing the paragraph to the same part again reuses it and adds no
+     * second relationship. A part with other relationships, such as a document patched before, gets a new id, so the id
+     * can't be one the part already has.
+     */
+    private concreteHyperlinkFor(externalHyperlink: ExternalHyperlink, context: IContext): ConcreteHyperlink {
+        const relationships = context.viewWrapper.Relationships;
+        const byRelationships = this.concreteHyperlinks.get(externalHyperlink) ?? new WeakMap<object, ConcreteHyperlink>();
+        // eslint-disable-next-line functional/immutable-data
+        this.concreteHyperlinks.set(externalHyperlink, byRelationships);
+        const written = byRelationships.get(relationships);
+        if (written) {
+            return written;
+        }
+
+        const { options } = externalHyperlink;
+        const { target, anchor } = externalHyperlinkTarget(options.link);
+        // The full link goes with the split one, so pictures in the hyperlink can link to the address with its fragment
+        const hyperlink = new ConcreteHyperlink(options.children, uniqueId(), anchor, options.link, options.tooltip);
+        relationships.addRelationship(
+            hyperlink.linkId,
+            "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink",
+            target,
+            TargetModeType.EXTERNAL,
+        );
+        byRelationships.set(relationships, hyperlink);
+        return hyperlink;
+    }
+
+    /**
+     * Ends a section at this paragraph by adding the section's properties to the paragraph's properties,
+     * as Word does with the last paragraph of each section but the last.
+     *
+     * The body adds them only while it is written and removes them afterwards with
+     * {@link removeSectionProperties}, so the same paragraph can be used in other documents.
+     *
+     * @internal
+     * @param sectionProperties - The properties of the section the paragraph ends
+     */
+    public addSectionProperties(sectionProperties: SectionProperties): void {
+        this.properties.addSectionProperties(sectionProperties);
+    }
+
+    /**
+     * Removes the section properties added with {@link addSectionProperties}.
+     *
+     * @internal
+     * @param sectionProperties - The properties of the section to remove
+     */
+    public removeSectionProperties(sectionProperties: SectionProperties): void {
+        this.properties.removeSectionProperties(sectionProperties);
+    }
+
+    /**
+     * The paragraph's alignment and direction, which a table gives the empty paragraphs of the cells it adds below a
+     * cell merged down rows (`rowSpan`), so that the merged cell is aligned as one.
+     *
+     * @internal
+     */
+    public get Alignment(): Pick<IParagraphOptions, "alignment" | "bidirectional"> {
+        return this.alignment;
+    }
+
+    /**
+     * Makes a new paragraph with the paragraph's options and these, which take the place of its own, such as to indent
+     * the paragraphs a parser made. The paragraph itself is left as it is, and the new one has the same children.
+     *
+     * Each option given replaces the paragraph's whole option: to keep the rest of its spacing, give
+     * `spacing: { ...paragraph.options.spacing, before: 240 }`. An option given as `undefined` is removed.
+     *
+     * @example
+     * ```typescript
+     * const indented = paragraphs.map((paragraph) => paragraph.with({ indent: { left: 720, right: 720 } }));
+     * ```
+     */
+    public with(options: IParagraphOptions): Paragraph {
+        return new Paragraph({ ...this.options, ...options });
     }
 
     public addRunToFront(run: Run): Paragraph {

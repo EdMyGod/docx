@@ -11,11 +11,11 @@
 import { CellMerge, DeletedTableCell, type ICellMergeAttributes, InsertedTableCell } from "@file/track-revision";
 import { ChangeAttributes, type IChangedAttributesProperties } from "@file/track-revision/track-revision";
 import { type TableVerticalAlign, createVerticalAlign } from "@file/vertical-align";
-import { IgnoreIfEmptyXmlComponent, XmlComponent } from "@file/xml-components";
+import { IgnoreIfEmptyXmlComponent, OnOffElement, XmlComponent } from "@file/xml-components";
 
 import { type IShadingAttributesProperties, createShading } from "../../shading";
 import { type ITableCellMarginOptions, createCellMargin } from "../table-properties/table-cell-margin";
-import { type ITableWidthProperties, createTableWidthElement } from "../table-width";
+import { type ITableWidthProperties, WidthType, createTableWidthElement } from "../table-width";
 import {
     GridSpan,
     type ITableCellBorders,
@@ -45,6 +45,14 @@ export type ITableCellPropertiesOptionsBase = {
     readonly rowSpan?: number;
     /** Border settings for the cell edges */
     readonly borders?: ITableCellBorders;
+    /**
+     * Whether the cell's text wraps onto more lines, Word's **Wrap text** cell option. `false` asks Word to keep each line
+     * of the cell on one line (`w:noWrap`): in a table sized to its contents, Word widens the cell's column to fit them.
+     * Word still wraps text that doesn't fit, such as in a column that can't be made wider or a table of fixed layout.
+     *
+     * @default true
+     */
+    readonly wrapText?: boolean;
     readonly insertion?: IChangedAttributesProperties;
     readonly deletion?: IChangedAttributesProperties;
     readonly cellMerge?: ICellMergeAttributes;
@@ -138,12 +146,17 @@ export type ITableCellPropertiesChangeOptions = ITableCellPropertiesOptionsBase 
  *   shading: { fill: "EEEEEE" },
  *   verticalAlign: VerticalAlign.CENTER,
  *   columnSpan: 2,
+ *   wrapText: false,
  * });
  * ```
  */
 export class TableCellProperties extends IgnoreIfEmptyXmlComponent {
+    private readonly hasWidth: boolean;
+    private hasColumnWidth = false;
+
     public constructor(options: ITableCellPropertiesOptions) {
         super("w:tcPr", options.includeIfEmpty);
+        this.hasWidth = options.width !== undefined;
 
         if (options.width) {
             this.root.push(createTableWidthElement("w:tcW", options.width));
@@ -166,6 +179,11 @@ export class TableCellProperties extends IgnoreIfEmptyXmlComponent {
 
         if (options.shading) {
             this.root.push(createShading(options.shading));
+        }
+
+        // Text wraps unless a cell says it doesn't, so only that is written
+        if (options.wrapText === false) {
+            this.root.push(new OnOffElement("w:noWrap"));
         }
 
         if (options.margins) {
@@ -191,13 +209,29 @@ export class TableCellProperties extends IgnoreIfEmptyXmlComponent {
             this.root.push(new DeletedTableCell(options.deletion));
         }
 
-        if (options.revision) {
-            this.root.push(new TableCellPropertiesChange(options.revision));
-        }
-
         if (options.cellMerge) {
             this.root.push(new CellMerge(options.cellMerge));
         }
+
+        // CT_TcPr puts the previous cell properties after all the others
+        if (options.revision) {
+            this.root.push(new TableCellPropertiesChange(options.revision));
+        }
+    }
+
+    /**
+     * Gives a cell without a width of its own the width of the table's columns it spans, in twips.
+     *
+     * @internal
+     */
+    public setColumnWidth(twips: number): void {
+        if (this.hasWidth) {
+            return;
+        }
+        // The width is the first of the cell's properties, and replaces one given before
+        this.root.splice(0, this.hasColumnWidth ? 1 : 0, createTableWidthElement("w:tcW", { size: twips, type: WidthType.DXA }));
+        // eslint-disable-next-line functional/immutable-data
+        this.hasColumnWidth = true;
     }
 }
 

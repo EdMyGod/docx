@@ -2,8 +2,12 @@ import { describe, expect, it } from "vitest";
 
 import { Formatter } from "@export/formatter";
 import { BorderStyle } from "@file/border";
+import { FootnoteReferenceRun } from "@file/footnotes/footnote/run/reference-run";
+import { Paragraph } from "@file/paragraph";
 import { ShadingType } from "@file/shading";
+import { footnoteNumberProperties } from "tests/footnotes";
 
+import { TwoLinesInOneBrackets } from "./east-asian-layout";
 import { EmphasisMarkType } from "./emphasis-mark";
 import { HighlightColor, TextEffect } from "./properties";
 import { PageNumber, Run } from "./run";
@@ -117,6 +121,38 @@ describe("Run", () => {
         });
     });
 
+    describe("#eastAsianLayout()", () => {
+        it("should set the text as two lines in one in brackets", () => {
+            const run = new Run({
+                eastAsianLayout: { twoLinesInOne: true, brackets: TwoLinesInOneBrackets.ROUND },
+            });
+            const tree = new Formatter().format(run);
+            expect(tree).to.deep.equal({
+                "w:r": [{ "w:rPr": [{ "w:eastAsianLayout": { _attr: { "w:combine": true, "w:combineBrackets": "round" } } }] }],
+            });
+        });
+
+        it("should write w:eastAsianLayout after w:lang, as the schema orders them", () => {
+            const run = new Run({
+                eastAsianLayout: { horizontalInVertical: true },
+                language: { eastAsia: "ja-JP" },
+                specVanish: true,
+            });
+            const tree = new Formatter().format(run);
+            expect(tree).to.deep.equal({
+                "w:r": [
+                    {
+                        "w:rPr": [
+                            { "w:lang": { _attr: { "w:eastAsia": "ja-JP" } } },
+                            { "w:eastAsianLayout": { _attr: { "w:vert": true } } },
+                            { "w:specVanish": {} },
+                        ],
+                    },
+                ],
+            });
+        });
+    });
+
     describe("#smallCaps()", () => {
         it("it should add smallCaps to the properties", () => {
             const run = new Run({
@@ -214,7 +250,7 @@ describe("Run", () => {
     });
 
     describe("#highlight()", () => {
-        it("it should add highlight to the properties", () => {
+        it("should add the highlight to the properties, without w:highlightCs, which is in no schema", () => {
             const run = new Run({
                 highlight: HighlightColor.YELLOW,
             });
@@ -222,16 +258,7 @@ describe("Run", () => {
             expect(tree).to.deep.equal({
                 "w:r": [
                     {
-                        "w:rPr": [
-                            { "w:highlight": { _attr: { "w:val": "yellow" } } },
-                            {
-                                "w:highlightCs": {
-                                    _attr: {
-                                        "w:val": "yellow",
-                                    },
-                                },
-                            },
-                        ],
+                        "w:rPr": [{ "w:highlight": { _attr: { "w:val": "yellow" } } }],
                     },
                 ],
             });
@@ -252,6 +279,28 @@ describe("Run", () => {
                 "w:r": [
                     {
                         "w:rPr": [{ "w:shd": { _attr: { "w:val": "pct10", "w:fill": "00FFFF", "w:color": "FF0000" } } }],
+                    },
+                ],
+            });
+        });
+    });
+
+    describe("#fitText()", () => {
+        it("should write w:fitText after w:shd and before w:vertAlign, as Word orders them", () => {
+            const run = new Run({
+                superScript: true,
+                fitText: { width: 2880, group: 4 },
+                shading: { type: ShadingType.CLEAR, fill: "FFFF00" },
+            });
+            const tree = new Formatter().format(run);
+            expect(tree).to.deep.equal({
+                "w:r": [
+                    {
+                        "w:rPr": [
+                            { "w:shd": { _attr: { "w:val": "clear", "w:fill": "FFFF00" } } },
+                            { "w:fitText": { _attr: { "w:val": 2880, "w:id": 4 } } },
+                            { "w:vertAlign": { _attr: { "w:val": "superscript" } } },
+                        ],
                     },
                 ],
             });
@@ -338,6 +387,16 @@ describe("Run", () => {
                 ],
             });
         });
+
+        it("should set the font to the theme's font for body text", () => {
+            const tree = new Formatter().format(new Run({ font: { theme: "body" } }));
+            expect(tree["w:r"][0]["w:rPr"][0]["w:rFonts"]._attr).to.deep.equal({
+                "w:asciiTheme": "minorHAnsi",
+                "w:eastAsiaTheme": "minorEastAsia",
+                "w:hAnsiTheme": "minorHAnsi",
+                "w:cstheme": "minorBidi",
+            });
+        });
     });
 
     describe("#color", () => {
@@ -380,71 +439,65 @@ describe("Run", () => {
         });
     });
 
-    describe("#numberOfTotalPages", () => {
-        it("should set the run to the RTL mode", () => {
-            const run = new Run({
-                children: [PageNumber.TOTAL_PAGES],
-            });
+    describe("#page numbers", () => {
+        const text = (value: string) => ({ "w:t": [{ _attr: { "xml:space": "preserve" } }, value] });
+        const fieldChar = (type: string) => ({ "w:fldChar": { _attr: { "w:fldCharType": type } } });
+        const instruction = (code: string) => ({ "w:instrText": [{ _attr: { "xml:space": "preserve" } }, code] });
+        const font = { "w:rFonts": { _attr: { "w:ascii": "Arial", "w:cs": "Arial", "w:eastAsia": "Arial", "w:hAnsi": "Arial" } } };
+        const properties = { "w:rPr": [font, { "w:b": {} }, { "w:bCs": {} }] };
 
-            const tree = new Formatter().format(run);
+        it.each([
+            [PageNumber.TOTAL_PAGES, "NUMPAGES"],
+            [PageNumber.TOTAL_PAGES_IN_SECTION, "SECTIONPAGES"],
+            [PageNumber.CURRENT, "PAGE"],
+            [PageNumber.CURRENT_SECTION, "SECTION"],
+        ])("should write %s as a field whose characters and instruction are each in a run of their own", (pageNumber, code) => {
+            const paragraph = new Paragraph({ children: [new Run({ children: [pageNumber] })] });
+
+            const tree = new Formatter().format(paragraph);
             expect(tree).to.deep.equal({
-                "w:r": [
-                    { "w:fldChar": { _attr: { "w:fldCharType": "begin" } } },
-                    { "w:instrText": [{ _attr: { "xml:space": "preserve" } }, "NUMPAGES"] },
-                    { "w:fldChar": { _attr: { "w:fldCharType": "separate" } } },
-                    { "w:fldChar": { _attr: { "w:fldCharType": "end" } } },
+                "w:p": [
+                    { "w:r": [fieldChar("begin")] },
+                    { "w:r": [instruction(code)] },
+                    { "w:r": [fieldChar("separate")] },
+                    { "w:r": [fieldChar("end")] },
                 ],
             });
         });
-    });
 
-    describe("#numberOfTotalPagesSection", () => {
-        it("should set the run to the RTL mode", () => {
-            const run = new Run({
-                children: [PageNumber.TOTAL_PAGES_IN_SECTION],
+        it("should give each run of a field, and the text either side of it, the run's properties", () => {
+            const paragraph = new Paragraph({
+                children: [new Run({ font: "Arial", bold: true, children: ["Page ", PageNumber.CURRENT, " of ", PageNumber.TOTAL_PAGES] })],
             });
 
-            const tree = new Formatter().format(run);
+            const tree = new Formatter().format(paragraph);
             expect(tree).to.deep.equal({
-                "w:r": [
-                    { "w:fldChar": { _attr: { "w:fldCharType": "begin" } } },
-                    { "w:instrText": [{ _attr: { "xml:space": "preserve" } }, "SECTIONPAGES"] },
-                    { "w:fldChar": { _attr: { "w:fldCharType": "separate" } } },
-                    { "w:fldChar": { _attr: { "w:fldCharType": "end" } } },
+                "w:p": [
+                    { "w:r": [properties, text("Page ")] },
+                    { "w:r": [properties, fieldChar("begin")] },
+                    { "w:r": [properties, instruction("PAGE")] },
+                    { "w:r": [properties, fieldChar("separate")] },
+                    { "w:r": [properties, fieldChar("end")] },
+                    { "w:r": [properties, text(" of ")] },
+                    { "w:r": [properties, fieldChar("begin")] },
+                    { "w:r": [properties, instruction("NUMPAGES")] },
+                    { "w:r": [properties, fieldChar("separate")] },
+                    { "w:r": [properties, fieldChar("end")] },
                 ],
             });
         });
-    });
 
-    describe("#pageNumber", () => {
-        it("should set the run to the RTL mode", () => {
-            const run = new Run({
-                children: [PageNumber.CURRENT],
-            });
-            const tree = new Formatter().format(run);
-            expect(tree).to.deep.equal({
-                "w:r": [
-                    { "w:fldChar": { _attr: { "w:fldCharType": "begin" } } },
-                    { "w:instrText": [{ _attr: { "xml:space": "preserve" } }, "PAGE"] },
-                    { "w:fldChar": { _attr: { "w:fldCharType": "separate" } } },
-                    { "w:fldChar": { _attr: { "w:fldCharType": "end" } } },
-                ],
-            });
-        });
-    });
+        it("should break only before the field when it comes first", () => {
+            const paragraph = new Paragraph({ children: [new Run({ break: 1, children: [PageNumber.CURRENT] })] });
 
-    describe("#section", () => {
-        it("should set the run to the RTL mode", () => {
-            const run = new Run({
-                children: [PageNumber.CURRENT_SECTION],
-            });
-            const tree = new Formatter().format(run);
+            const tree = new Formatter().format(paragraph);
             expect(tree).to.deep.equal({
-                "w:r": [
-                    { "w:fldChar": { _attr: { "w:fldCharType": "begin" } } },
-                    { "w:instrText": [{ _attr: { "xml:space": "preserve" } }, "SECTION"] },
-                    { "w:fldChar": { _attr: { "w:fldCharType": "separate" } } },
-                    { "w:fldChar": { _attr: { "w:fldCharType": "end" } } },
+                "w:p": [
+                    { "w:r": [{ "w:br": {} }] },
+                    { "w:r": [fieldChar("begin")] },
+                    { "w:r": [instruction("PAGE")] },
+                    { "w:r": [fieldChar("separate")] },
+                    { "w:r": [fieldChar("end")] },
                 ],
             });
         });
@@ -591,6 +644,84 @@ describe("Run", () => {
             });
         });
 
+        it("should set both vanish and specVanish", () => {
+            const run = new Run({
+                vanish: true,
+                specVanish: true,
+            });
+            const tree = new Formatter().format(run);
+            expect(tree).to.deep.equal({
+                "w:r": [
+                    {
+                        "w:rPr": [
+                            {
+                                "w:vanish": {},
+                            },
+                            {
+                                "w:specVanish": {},
+                            },
+                        ],
+                    },
+                ],
+            });
+        });
+
+        it("should set specVanish from its own option when vanish is false", () => {
+            const run = new Run({
+                vanish: false,
+                specVanish: true,
+            });
+            const tree = new Formatter().format(run);
+            expect(tree).to.deep.equal({
+                "w:r": [
+                    {
+                        "w:rPr": [
+                            {
+                                "w:vanish": {
+                                    _attr: {
+                                        "w:val": false,
+                                    },
+                                },
+                            },
+                            {
+                                "w:specVanish": {},
+                            },
+                        ],
+                    },
+                ],
+            });
+        });
+
+        it("should write vanish and specVanish when they are false, so a run can show text its style hides", () => {
+            const run = new Run({
+                vanish: false,
+                specVanish: false,
+            });
+            const tree = new Formatter().format(run);
+            expect(tree).to.deep.equal({
+                "w:r": [
+                    {
+                        "w:rPr": [
+                            {
+                                "w:vanish": {
+                                    _attr: {
+                                        "w:val": false,
+                                    },
+                                },
+                            },
+                            {
+                                "w:specVanish": {
+                                    _attr: {
+                                        "w:val": false,
+                                    },
+                                },
+                            },
+                        ],
+                    },
+                ],
+            });
+        });
+
         describe("#scale", () => {
             it("should correctly set the border", () => {
                 const run = new Run({
@@ -711,6 +842,28 @@ describe("Run", () => {
                     ],
                 });
             });
+
+            it("should write math when it is false, to turn off math its style sets", () => {
+                const run = new Run({
+                    math: false,
+                });
+                const tree = new Formatter().format(run);
+                expect(tree).to.deep.equal({
+                    "w:r": [
+                        {
+                            "w:rPr": [
+                                {
+                                    "w:oMath": {
+                                        _attr: {
+                                            "w:val": false,
+                                        },
+                                    },
+                                },
+                            ],
+                        },
+                    ],
+                });
+            });
         });
 
         describe("#kern", () => {
@@ -755,6 +908,50 @@ describe("Run", () => {
                     ],
                 });
             });
+        });
+    });
+    describe("#children with a run", () => {
+        const text = (value: string) => ({ "w:t": [{ _attr: { "xml:space": "preserve" } }, value] });
+        const bold = { "w:rPr": [{ "w:b": {} }, { "w:bCs": {} }] };
+        const reference = (id: number) => ({
+            "w:r": [{ "w:rPr": footnoteNumberProperties(28) }, { "w:footnoteReference": { _attr: { "w:id": id } } }],
+        });
+
+        it("should end the run before a footnote reference, and write the children after it in a run with the same properties", () => {
+            const paragraph = new Paragraph({
+                children: [new Run({ bold: true, children: ["Before", new FootnoteReferenceRun(1), "After"] })],
+            });
+
+            const tree = new Formatter().format(paragraph);
+            expect(tree).to.deep.equal({
+                "w:p": [{ "w:r": [bold, text("Before")] }, reference(1), { "w:r": [bold, text("After")] }],
+            });
+        });
+
+        it("should split the run at each run in its children", () => {
+            const paragraph = new Paragraph({
+                children: [new Run({ children: ["A", new FootnoteReferenceRun(1), "B", new FootnoteReferenceRun(2), "C"] })],
+            });
+
+            const tree = new Formatter().format(paragraph);
+            expect(tree).to.deep.equal({
+                "w:p": [{ "w:r": [text("A")] }, reference(1), { "w:r": [text("B")] }, reference(2), { "w:r": [text("C")] }],
+            });
+        });
+
+        it("should not write an empty run after a run at the end of the children, and only break before the first", () => {
+            const paragraph = new Paragraph({
+                children: [new Run({ break: 1, children: ["A", new FootnoteReferenceRun(1)] })],
+            });
+
+            const tree = new Formatter().format(paragraph);
+            expect(tree).to.deep.equal({
+                "w:p": [{ "w:r": [{ "w:br": {} }, text("A")] }, reference(1)],
+            });
+        });
+
+        it("should be written as itself when it has no run in its children", () => {
+            expect(new Run({ children: ["A"] }).writtenAs).to.equal(undefined);
         });
     });
 });

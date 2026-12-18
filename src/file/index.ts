@@ -34,4 +34,14 @@ export * from "./vertical-align";
 export * from "./checkbox";
 export * from "./fonts";
 export * from "./textbox";
+export * from "./theme";
+export * from "./document-macros";
+export * from "./document-bibliography";
+// Parts that drawings add to the package when it is written, such as docx/charts' charts
+export * from "./package-part";
+export { type OleObjectRelationshipType, type RelationshipType } from "./relationships/relationship/relationship";
+// The VML shape that text boxes are drawn with, which docx/watermarks uses too
+export { type IVmlShapeOptions, type LengthUnit, type VmlShapeStyle, createVmlShape } from "./vml";
 export { type IPropertiesOptions } from "./core-properties";
+export { DocumentProtectionType, type IDocumentProtectionOptions } from "./settings/document-protection";
+export { type IMultiplePagesOptions, MultiplePagesType } from "./settings/multiple-pages";

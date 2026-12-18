@@ -4,8 +4,10 @@
 
 To create a new document, it is very easy:
 
-```ts
-const doc = new docx.Document({
+```ts live
+import { Document, Paragraph } from "docx";
+
+const doc = new Document({
     sections: [
         {
             children: [new Paragraph("Hello World")],
@@ -18,20 +20,24 @@ const doc = new docx.Document({
 
 You can add metadata properties to the Word document:
 
-```ts
-const doc = new docx.Document({
+```ts live
+import { Document, Paragraph } from "docx";
+
+const doc = new Document({
     creator: "Dolan Miu",
     description: "My extremely interesting document",
     title: "My Document",
     subject: "Report",
     keywords: "report, annual, finance",
     sections: [
-        /* ... */
+        {
+            children: [new Paragraph("Hello World")],
+        },
     ],
 });
 ```
 
-These properties appear in Word's File > Info panel and in file properties.
+These properties appear in Word's File > Info panel and in file properties. Word shows `keywords` as the document's tags and `description` as its comments. To set them on a document made from a template, see [Document Properties](usage/templates.md#document-properties) in Templates.
 
 ## Options by Category
 
@@ -57,22 +63,27 @@ These properties appear in Word's File > Info panel and in file properties.
 
 ### Styling Options
 
-| Property       | Type                | Description              |
-| -------------- | ------------------- | ------------------------ |
-| styles         | `IStylesOptions`    | Custom styles            |
-| externalStyles | `string`            | External XML styles      |
-| numbering      | `INumberingOptions` | Numbering definitions    |
-| fonts          | `FontOptions[]`     | Embedded fonts           |
-| defaultTabStop | `number`            | Default tab stop (twips) |
+| Property          | Type                | Description                                                         |
+| ----------------- | ------------------- | ------------------------------------------------------------------- |
+| styles            | `IStylesOptions`    | Custom styles                                                       |
+| externalStyles    | `string`            | External XML styles                                                 |
+| externalNumbering | `string`            | The lists of a `numbering.xml`, which numbered `externalStyles` use |
+| numbering         | `INumberingOptions` | Numbering definitions                                               |
+| fonts             | `FontOptions[]`     | Embedded fonts                                                      |
+| defaultTabStop    | `number`            | Default tab stop (twips), 720 (half an inch) when not given         |
+| theme             | `IThemeOptions`     | The document's [theme](usage/themes.md): its colors and fonts       |
 
 ### Document Behavior
 
-| Property                   | Type                                                   | Description                |
-| -------------------------- | ------------------------------------------------------ | -------------------------- |
-| background                 | `IDocumentBackgroundOptions`                           | Document background        |
-| features                   | `{ trackRevisions?: boolean; updateFields?: boolean }` | Feature flags              |
-| evenAndOddHeaderAndFooters | `boolean`                                              | Different odd/even headers |
-| hyphenation                | `IHyphenationOptions`                                  | Hyphenation settings       |
+| Property                   | Type                                                   | Description                                                                                                                                                   |
+| -------------------------- | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| background                 | `IDocumentBackgroundOptions`                           | Document background                                                                                                                                           |
+| features                   | `{ trackRevisions?: boolean; updateFields?: boolean }` | Feature flags                                                                                                                                                 |
+| evenAndOddHeaderAndFooters | `boolean`                                              | Different odd/even headers                                                                                                                                    |
+| hyphenation                | `IHyphenationOptions`                                  | Hyphenation settings                                                                                                                                          |
+| protection                 | `IDocumentProtectionOptions`                           | What people can change in Word, and the password that turns that [protection](usage/document-protection.md) off                                               |
+| multiplePages              | `IMultiplePagesOptions`                                | How the pages are printed: with [mirrored margins, two to a sheet, or folded as a booklet](usage/page-layout.md#multiple-pages)                               |
+| pageNumbers                | `PageNumberEstimator`                                  | Writes the page numbers of tables of contents and page references, and the numbers of pages, with `estimatePageNumbers` from [`docx/layout`](usage/layout.md) |
 
 ### Compatibility
 
@@ -94,6 +105,7 @@ These properties appear in Word's File > Info panel and in file properties.
 | lastModifiedBy             | `string`                                                 | Optional |
 | revision                   | `number`                                                 | Optional |
 | externalStyles             | `string`                                                 | Optional |
+| externalNumbering          | `string`                                                 | Optional |
 | styles                     | `IStylesOptions`                                         | Optional |
 | numbering                  | `INumberingOptions`                                      | Optional |
 | comments                   | `ICommentsOptions`                                       | Optional |
@@ -107,27 +119,57 @@ These properties appear in Word's File > Info panel and in file properties.
 | defaultTabStop             | `number`                                                 | Optional |
 | fonts                      | ` FontOptions[]`                                         | Optional |
 | hyphenation                | `IHyphenationOptions`                                    | Optional |
+| theme                      | `IThemeOptions`                                          | Optional |
+| pageNumbers                | `PageNumberEstimator`                                    | Optional |
+| protection                 | `IDocumentProtectionOptions`                             | Optional |
+| multiplePages              | `IMultiplePagesOptions`                                  | Optional |
 
 ### Change background color of Document
 
 Set the hex value in the document like so:
 
-```ts
-const doc = new docx.Document({
+```ts live
+import { Document, Paragraph } from "docx";
+
+const doc = new Document({
     background: {
         color: "C45911",
     },
+    sections: [
+        {
+            children: [new Paragraph("Hello World")],
+        },
+    ],
 });
 ```
 
-You can mix and match whatever properties you want, or provide no properties.
+Or use a color of the document's theme, lighter or darker if you like, so the page changes color with the theme. See [Themes](usage/themes.md#text-tables-and-borders-in-the-themes-colors):
+
+```ts live
+import { Document, Paragraph } from "docx";
+
+const doc = new Document({
+    background: {
+        color: { theme: "accent2", lighter: 80 },
+    },
+    sections: [
+        {
+            children: [new Paragraph("Hello World")],
+        },
+    ],
+});
+```
+
+`themeColor`, `themeTint` and `themeShade` are deprecated: give `color` a theme color instead.
 
 ### Custom Properties
 
 Add custom metadata properties that appear in Word's document properties:
 
-```ts
-const doc = new docx.Document({
+```ts live
+import { Document, Paragraph } from "docx";
+
+const doc = new Document({
     customProperties: [
         {
             name: "Department",
@@ -139,37 +181,43 @@ const doc = new docx.Document({
         },
         {
             name: "Approved",
-            value: true,
+            value: "true",
         },
         {
             name: "Version",
-            value: 2.5,
+            value: "2.5",
         },
     ],
     sections: [
-        /* ... */
+        {
+            children: [new Paragraph("Hello World")],
+        },
     ],
 });
 ```
 
-Custom properties support these value types:
+Custom property values are text (`string`), so write numbers and true/false values as text, as above. To set them on a document made from a template, see [Custom Properties](usage/templates.md#custom-properties) in Templates.
 
-- `string` - Text values
-- `number` - Numeric values
-- `boolean` - True/false values
+Word compares property names without regard to case, and can't open a document with two properties of the same name. So a property whose name differs from an earlier one's only in case, such as `department` after `Department`, replaces it, in its place.
+
+?> Replacing a property whose name differs only in case needs docx 9.18.0. Earlier versions write both, and Word can't open the document.
 
 ### Document Features
 
 Enable special features like track changes or field updating:
 
-```ts
-const doc = new docx.Document({
+```ts live
+import { Document, Paragraph } from "docx";
+
+const doc = new Document({
     features: {
         trackRevisions: true, // Enable track changes
         updateFields: true, // Update fields (like TOC) when opened
     },
     sections: [
-        /* ... */
+        {
+            children: [new Paragraph("Hello World")],
+        },
     ],
 });
 ```
@@ -185,12 +233,19 @@ See [Lars Corneliussen's blog post](https://startbigthinksmall.wordpress.com/201
 
 Compatibility Settings are optional settings used to preserve visual fidelity of documents created in earlier word processing applications. Some of these settings provide ability for specific behaviors, described in detail below; and others simply instruct applications to mimic the behavior of an existing word processing application.
 
-```ts
-const doc = new docx.Document({
+```ts live
+import { Document, Paragraph } from "docx";
+
+const doc = new Document({
     compatibility: {
         version: 15,
         doNotExpandShiftReturn: true,
     },
+    sections: [
+        {
+            children: [new Paragraph("Hello World")],
+        },
+    ],
 });
 ```
 

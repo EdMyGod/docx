@@ -168,6 +168,69 @@ describe("TableCellBorders", () => {
             });
         });
 
+        it("should add a diagonal down border, from the top left corner to the bottom right, as tl2br", () => {
+            const tb = new TableCellBorders({
+                diagonalDown: {
+                    style: BorderStyle.SINGLE,
+                    size: 4,
+                    color: "000000",
+                },
+            });
+
+            const tree = new Formatter().format(tb);
+            expect(tree).to.deep.equal({
+                "w:tcBorders": [
+                    {
+                        "w:tl2br": {
+                            _attr: {
+                                "w:color": "000000",
+                                "w:sz": 4,
+                                "w:val": "single",
+                            },
+                        },
+                    },
+                ],
+            });
+        });
+
+        it("should add a diagonal up border, from the bottom left corner to the top right, as tr2bl", () => {
+            const tb = new TableCellBorders({
+                diagonalUp: {
+                    style: BorderStyle.DASHED,
+                    size: 8,
+                    color: { theme: "accent1" },
+                },
+            });
+
+            const tree = new Formatter().format(tb);
+            expect(tree).to.deep.equal({
+                "w:tcBorders": [
+                    {
+                        "w:tr2bl": {
+                            _attr: {
+                                "w:color": "4472C4",
+                                "w:themeColor": "accent1",
+                                "w:sz": 8,
+                                "w:val": "dashed",
+                            },
+                        },
+                    },
+                ],
+            });
+        });
+
+        it("should write the diagonals after the sides, in the order CT_TcBorders gives them", () => {
+            const tb = new TableCellBorders({
+                diagonalUp: { style: BorderStyle.SINGLE },
+                diagonalDown: { style: BorderStyle.SINGLE },
+                right: { style: BorderStyle.SINGLE },
+                top: { style: BorderStyle.SINGLE },
+            });
+
+            const tree = new Formatter().format(tb) as { readonly "w:tcBorders": readonly object[] };
+            expect(tree["w:tcBorders"].map((border) => Object.keys(border)[0])).to.deep.equal(["w:top", "w:right", "w:tl2br", "w:tr2bl"]);
+        });
+
         it("should add multiple borders", () => {
             const tb = new TableCellBorders({
                 top: {
@@ -267,6 +330,47 @@ describe("TableCellBorders", () => {
 
 describe("TableCell", () => {
     describe("#constructor", () => {
+        it("should take colors of the document's theme for its borders and shading", () => {
+            const cell = new TableCell({
+                children: [],
+                shading: { type: ShadingType.CLEAR, fill: { theme: "accent1", lighter: 80 } },
+                borders: { bottom: { style: BorderStyle.SINGLE, size: 4, color: { theme: "accent1" } } },
+                revision: { id: 1, author: "Firstname Lastname", date: "123", shading: { fill: { theme: "accent2" } } },
+            });
+            const [properties] = new Formatter().format(cell)["w:tc"];
+            expect(properties["w:tcPr"]).to.deep.include.members([
+                {
+                    "w:tcBorders": [
+                        { "w:bottom": { _attr: { "w:val": "single", "w:color": "4472C4", "w:themeColor": "accent1", "w:sz": 4 } } },
+                    ],
+                },
+                { "w:shd": { _attr: { "w:fill": "D9E2F3", "w:themeFill": "accent1", "w:themeFillTint": "33", "w:val": "clear" } } },
+            ]);
+            // The options keep the theme colors as they were given
+            expect(cell.options.shading?.fill).to.deep.equal({ theme: "accent1", lighter: 80 });
+        });
+
+        it("should declare its options' colors as hex colors, as it did before they took theme colors", () => {
+            const cell = new TableCell({
+                children: [],
+                shading: { fill: "EEEEEE" },
+                borders: { top: { style: BorderStyle.SINGLE, color: "FF0000" } },
+                revision: {
+                    id: 1,
+                    author: "Firstname Lastname",
+                    date: "123",
+                    borders: { top: { style: BorderStyle.SINGLE, color: "00FF00" } },
+                },
+            });
+            // These compile only while the colors are declared as strings
+            const colors: readonly (string | undefined)[] = [
+                cell.options.shading?.fill,
+                cell.options.borders?.top?.color,
+                cell.options.revision?.borders?.top?.color,
+            ];
+            expect(colors).to.deep.equal(["EEEEEE", "FF0000", "00FF00"]);
+        });
+
         it("should create", () => {
             const cell = new TableCell({
                 children: [],

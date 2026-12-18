@@ -2,10 +2,16 @@
 import { describe, expect, it } from "vitest";
 
 import { Formatter } from "@export/formatter";
+import { BorderStyle } from "@file/border";
+import { PageOrientation } from "@file/document/body/section-properties/properties/page-size";
+import { File } from "@file/file";
+import { Header } from "@file/header";
+import { ShadingType } from "@file/shading";
+import { VerticalAlignTable } from "@file/vertical-align";
 
 import { AlignmentType, Paragraph } from "../paragraph";
 import { Table } from "./table";
-import { TableCell } from "./table-cell";
+import { TableCell, TextDirection } from "./table-cell";
 import { RelativeHorizontalPosition, RelativeVerticalPosition, TableAnchorType } from "./table-properties";
 import { TableLayoutType } from "./table-properties/table-layout";
 import { TableRow } from "./table-row";
@@ -141,7 +147,8 @@ describe("Table", () => {
                 "w:tbl": [
                     { "w:tblPr": [WIDTHS, BORDERS] },
                     {
-                        "w:tblGrid": [{ "w:gridCol": { _attr: { "w:w": 100 } } }, { "w:gridCol": { _attr: { "w:w": 100 } } }],
+                        // No widths given: the grid splits the default page's text width (9026 twips) equally
+                        "w:tblGrid": [{ "w:gridCol": { _attr: { "w:w": 4513 } } }, { "w:gridCol": { _attr: { "w:w": 4513 } } }],
                     },
                     { "w:tr": [cell, cell] },
                     { "w:tr": [cell, cell] },
@@ -187,7 +194,8 @@ describe("Table", () => {
                 "w:tbl": [
                     { "w:tblPr": [WIDTHS, BORDERS] },
                     {
-                        "w:tblGrid": [{ "w:gridCol": { _attr: { "w:w": 100 } } }, { "w:gridCol": { _attr: { "w:w": 100 } } }],
+                        // No widths given: the grid splits the default page's text width (9026 twips) equally
+                        "w:tblGrid": [{ "w:gridCol": { _attr: { "w:w": 4513 } } }, { "w:gridCol": { _attr: { "w:w": 4513 } } }],
                     },
                     {
                         "w:tr": [
@@ -256,6 +264,60 @@ describe("Table", () => {
             });
         });
 
+        it("should leave the borders to the table's style when it has a style and no borders", () => {
+            const table = new Table({
+                rows: [new TableRow({ children: [new TableCell({ children: [new Paragraph("hello")] })] })],
+                style: "MyCustomTableStyle",
+            });
+            const tree = new Formatter().format(table);
+            expect(tree["w:tbl"][0]).to.deep.equal({
+                "w:tblPr": [{ "w:tblStyle": { _attr: { "w:val": "MyCustomTableStyle" } } }, WIDTHS],
+            });
+        });
+
+        it("should write only the borders it is given when it has a style, leaving the other sides to the style", () => {
+            const table = new Table({
+                rows: [new TableRow({ children: [new TableCell({ children: [new Paragraph("hello")] })] })],
+                style: "MyCustomTableStyle",
+                borders: {
+                    top: { style: BorderStyle.DOUBLE, size: 8, color: "FF0000" },
+                    insideVertical: { style: BorderStyle.NONE },
+                },
+            });
+            const tree = new Formatter().format(table);
+            expect(tree["w:tbl"][0]).to.deep.equal({
+                "w:tblPr": [
+                    { "w:tblStyle": { _attr: { "w:val": "MyCustomTableStyle" } } },
+                    WIDTHS,
+                    {
+                        "w:tblBorders": [
+                            { "w:top": { _attr: { "w:val": "double", "w:sz": 8, "w:color": "FF0000" } } },
+                            { "w:insideV": { _attr: { "w:val": "none" } } },
+                        ],
+                    },
+                ],
+            });
+        });
+
+        it("should give a table without a style thin single lines on the sides its borders don't give", () => {
+            const table = new Table({
+                rows: [new TableRow({ children: [new TableCell({ children: [new Paragraph("hello")] })] })],
+                borders: { top: { style: BorderStyle.DOUBLE, size: 8, color: "FF0000" } },
+            });
+            const tree = new Formatter().format(table);
+            expect(tree["w:tbl"][0]).to.deep.equal({
+                "w:tblPr": [
+                    WIDTHS,
+                    {
+                        "w:tblBorders": [
+                            { "w:top": { _attr: { "w:val": "double", "w:sz": 8, "w:color": "FF0000" } } },
+                            ...BORDERS["w:tblBorders"].slice(1),
+                        ],
+                    },
+                ],
+            });
+        });
+
         it("should set the table to provided 100% width", () => {
             const table = new Table({
                 rows: [
@@ -281,7 +343,7 @@ describe("Table", () => {
                         "w:tblW": {
                             _attr: {
                                 "w:type": "pct",
-                                "w:w": "100%",
+                                "w:w": 5000,
                             },
                         },
                     },
@@ -420,6 +482,531 @@ describe("Table", () => {
                         ],
                     },
                 ],
+            });
+        });
+    });
+
+    describe("#rowSpan", () => {
+        // The first cell of each row of a table, as formatted
+        const firstCellsOf = (table: Table): readonly any[] => {
+            const tree = new Formatter().format(table);
+            return tree["w:tbl"]
+                .filter((child: any) => child["w:tr"])
+                .map((row: any) => row["w:tr"].find((child: any) => child["w:tc"])["w:tc"]);
+        };
+        const mergedDownThreeRows = (cell: TableCell): Table =>
+            new Table({
+                rows: [
+                    new TableRow({ children: [cell, new TableCell({ children: [new Paragraph("1")] })] }),
+                    new TableRow({ children: [new TableCell({ children: [new Paragraph("2")] })] }),
+                    new TableRow({ children: [new TableCell({ children: [new Paragraph("3")] })] }),
+                ],
+            });
+
+        it("formats the cells it adds below a merged cell as the merged cell, all the way down", () => {
+            const cells = firstCellsOf(
+                mergedDownThreeRows(
+                    new TableCell({
+                        rowSpan: 3,
+                        width: { size: 3000, type: WidthType.DXA },
+                        borders: { left: { style: BorderStyle.DOUBLE, size: 6, color: "FF0000" } },
+                        shading: { type: ShadingType.CLEAR, fill: "DDEEFF", color: "auto" },
+                        margins: { top: 400, bottom: 400 },
+                        textDirection: TextDirection.BOTTOM_TO_TOP_LEFT_TO_RIGHT,
+                        verticalAlign: VerticalAlignTable.CENTER,
+                        children: [new Paragraph("Merged")],
+                    }),
+                ),
+            );
+            // The same properties, but the merge's start
+            const properties = cells[0][0]["w:tcPr"].filter((property: any) => !property["w:vMerge"]);
+
+            for (const cell of cells.slice(1)) {
+                expect(cell[0]["w:tcPr"]).to.deep.equal([
+                    properties[0],
+                    { "w:vMerge": { _attr: { "w:val": "continue" } } },
+                    ...properties.slice(1),
+                ]);
+            }
+            expect(properties.map((property: any) => Object.keys(property)[0])).to.deep.equal([
+                "w:tcW",
+                "w:tcBorders",
+                "w:shd",
+                "w:tcMar",
+                "w:textDirection",
+                "w:vAlign",
+            ]);
+        });
+
+        it("aligns the paragraphs of the cells it adds below a merged cell as the merged cell's last paragraph (#1219)", () => {
+            const cells = firstCellsOf(
+                mergedDownThreeRows(
+                    new TableCell({
+                        rowSpan: 3,
+                        children: [new Paragraph("Title"), new Paragraph({ text: "Merged", alignment: AlignmentType.CENTER })],
+                    }),
+                ),
+            );
+
+            expect(cells[1].slice(1)).to.deep.equal([{ "w:p": [{ "w:pPr": [{ "w:jc": { _attr: { "w:val": "center" } } }] }] }]);
+            expect(cells[2].slice(1)).to.deep.equal(cells[1].slice(1));
+        });
+
+        it("keeps the side of the page a right-to-left merged cell is aligned to", () => {
+            const cells = firstCellsOf(
+                mergedDownThreeRows(
+                    new TableCell({
+                        rowSpan: 2,
+                        children: [new Paragraph({ text: "Merged", bidirectional: true, alignment: AlignmentType.LEFT })],
+                    }),
+                ),
+            );
+
+            // A right-to-left paragraph aligned to the left of the page is written as aligned to its end
+            expect(cells[1].slice(1)).to.deep.equal([
+                { "w:p": [{ "w:pPr": [{ "w:bidi": {} }, { "w:jc": { _attr: { "w:val": "right" } } }] }] },
+            ]);
+        });
+
+        it("leaves the paragraphs of the cells it adds unaligned when the merged cell's last paragraph is, or it ends with a table", () => {
+            const nested = new Table({ rows: [new TableRow({ children: [new TableCell({ children: [new Paragraph("Nested")] })] })] });
+            for (const children of [
+                [new Paragraph("Merged")],
+                [new Paragraph({ text: "Merged", alignment: AlignmentType.CENTER }), nested],
+            ]) {
+                const cells = firstCellsOf(mergedDownThreeRows(new TableCell({ rowSpan: 2, children })));
+
+                expect(cells[1]).to.deep.equal([{ "w:tcPr": [{ "w:vMerge": { _attr: { "w:val": "continue" } } }] }, { "w:p": {} }]);
+            }
+        });
+    });
+
+    describe("rows with no cells", () => {
+        // The rows of a table, as formatted
+        const rowsOf = (table: Table): readonly any[] => new Formatter().format(table)["w:tbl"].filter((child: any) => child["w:tr"]);
+        const row = (text: string): TableRow => new TableRow({ children: [new TableCell({ children: [new Paragraph(text)] })] });
+
+        it("leaves out a row with no cells, as Word can't open a document with one (#2724)", () => {
+            const rows = rowsOf(new Table({ rows: [row("1"), new TableRow({ children: [] }), row("2")] }));
+
+            expect(rows).to.deep.equal(rowsOf(new Table({ rows: [row("1"), row("2")] })));
+        });
+
+        it("leaves a table whose rows have no cells with no rows, which Word opens and shows nothing for", () => {
+            expect(rowsOf(new Table({ rows: [new TableRow({ children: [] }), new TableRow({ children: [] })] }))).to.deep.equal([]);
+        });
+
+        it("writes a row with no cells of its own that a cell merged down from the row above fills", () => {
+            const rows = rowsOf(
+                new Table({
+                    rows: [
+                        new TableRow({ children: [new TableCell({ rowSpan: 2, children: [new Paragraph("Merged")] })] }),
+                        new TableRow({ children: [] }),
+                    ],
+                }),
+            );
+
+            expect(rows).toHaveLength(2);
+            expect(rows[1]).to.deep.equal({
+                "w:tr": [{ "w:tc": [{ "w:tcPr": [{ "w:vMerge": { _attr: { "w:val": "continue" } } }] }, { "w:p": {} }] }],
+            });
+        });
+    });
+
+    describe("#keepNext", () => {
+        it("keeps the cells inserted below a cell merged down rows with the next row, in rows kept with the next", () => {
+            // A group of three rows with its name merged down the first column, kept on one page
+            const table = new Table({
+                rows: [
+                    new TableRow({
+                        keepNext: true,
+                        children: [
+                            new TableCell({ rowSpan: 3, children: [new Paragraph("Group")] }),
+                            new TableCell({ children: [new Paragraph("1")] }),
+                        ],
+                    }),
+                    new TableRow({ keepNext: true, children: [new TableCell({ children: [new Paragraph("2")] })] }),
+                    new TableRow({ children: [new TableCell({ children: [new Paragraph("3")] })] }),
+                ],
+            });
+            const tree = new Formatter().format(table);
+            const firstCells = tree["w:tbl"].slice(2).map((row: any) => row["w:tr"].find((child: any) => child["w:tc"])["w:tc"]);
+            const paragraphsOf = (cell: readonly any[]): readonly any[] => cell.filter((child) => child["w:p"]);
+
+            expect(paragraphsOf(firstCells[0])[0]["w:p"][0]).to.deep.equal({ "w:pPr": [{ "w:keepNext": {} }] });
+            // The continuation cell docx inserts in the second row
+            expect(firstCells[1][0]["w:tcPr"]).to.deep.include({ "w:vMerge": { _attr: { "w:val": "continue" } } });
+            expect(paragraphsOf(firstCells[1])).to.deep.equal([{ "w:p": [{ "w:pPr": [{ "w:keepNext": {} }] }] }]);
+            // The last row of the group may break from the next
+            expect(paragraphsOf(firstCells[2])).to.deep.equal([{ "w:p": {} }]);
+        });
+    });
+
+    describe("#columnWidths", () => {
+        const col = (width: number): any => ({ "w:gridCol": { _attr: { "w:w": width } } });
+        const gridOf = (tableTree: any): any => tableTree["w:tbl"].find((x: any) => x["w:tblGrid"])["w:tblGrid"];
+        const tablesIn = (tree: any, key: string): readonly any[] => tree[key].filter((x: any) => x["w:tbl"]);
+
+        // The table from #1457: 100% wide with 90% / 10% cells
+        const percentTable = (options: Partial<ConstructorParameters<typeof Table>[0]> = {}): Table =>
+            new Table({
+                width: { size: 100, type: WidthType.PERCENTAGE },
+                rows: [
+                    new TableRow({
+                        children: [
+                            new TableCell({ width: { size: 90, type: WidthType.PERCENTAGE }, children: [new Paragraph("Hello")] }),
+                            new TableCell({ width: { size: 10, type: WidthType.PERCENTAGE }, children: [] }),
+                        ],
+                    }),
+                    new TableRow({
+                        children: [
+                            new TableCell({ width: { size: 90, type: WidthType.PERCENTAGE }, children: [] }),
+                            new TableCell({ width: { size: 10, type: WidthType.PERCENTAGE }, children: [new Paragraph("World")] }),
+                        ],
+                    }),
+                ],
+                ...options,
+            });
+
+        const twoColumnTable = (options: Partial<ConstructorParameters<typeof Table>[0]> = {}): Table =>
+            new Table({
+                rows: [
+                    new TableRow({
+                        children: [new TableCell({ children: [new Paragraph("a")] }), new TableCell({ children: [new Paragraph("b")] })],
+                    }),
+                ],
+                ...options,
+            });
+
+        it("derives a twip grid from percentage widths instead of a placeholder grid (#1457)", () => {
+            // A4 with 1 inch margins: 9026 twips of text width
+            expect(gridOf(new Formatter().format(percentTable()))).to.deep.equal([col(8123), col(903)]);
+        });
+
+        it("derives the grid from dxa cell widths", () => {
+            const table = new Table({
+                rows: [
+                    new TableRow({
+                        children: [
+                            new TableCell({ width: { size: 3505, type: WidthType.DXA }, children: [new Paragraph("Hello")] }),
+                            new TableCell({ width: { size: 5505, type: WidthType.DXA }, children: [] }),
+                        ],
+                    }),
+                ],
+            });
+
+            expect(gridOf(new Formatter().format(table))).to.deep.equal([col(3505), col(5505)]);
+        });
+
+        it("keeps explicit columnWidths untouched even when the cells have percentage widths", () => {
+            const table = percentTable({ columnWidths: [1000, 2000] });
+
+            expect(gridOf(new Formatter().format(table))).to.deep.equal([col(1000), col(2000)]);
+        });
+
+        /** Each cell's w:tcW attributes, row by row */
+        const cellWidthsOf = (tableTree: any): any =>
+            tableTree["w:tbl"]
+                .filter((x: any) => x["w:tr"])
+                .map((row: any) =>
+                    row["w:tr"]
+                        .filter((x: any) => x["w:tc"])
+                        .map(
+                            (cell: any) =>
+                                cell["w:tc"].find((x: any) => x["w:tcPr"])?.["w:tcPr"].find((x: any) => x["w:tcW"])?.["w:tcW"]._attr,
+                        ),
+                );
+        const dxa = (width: number): any => ({ "w:type": "dxa", "w:w": width });
+
+        it("gives each cell without a width the width of its columns, so Word keeps them rather than fitting the text", () => {
+            const table = twoColumnTable({ columnWidths: [3000, 6000] });
+
+            expect(cellWidthsOf(new Formatter().format(table))).to.deep.equal([[dxa(3000), dxa(6000)]]);
+        });
+
+        it("gives a cell spanning columns their total width, and the cells inserted for rowSpan theirs", () => {
+            const table = new Table({
+                columnWidths: [1000, 2000, 3000],
+                rows: [
+                    new TableRow({
+                        children: [
+                            new TableCell({ columnSpan: 2, children: [new Paragraph("a")] }),
+                            new TableCell({ rowSpan: 2, children: [new Paragraph("b")] }),
+                        ],
+                    }),
+                    new TableRow({
+                        children: [new TableCell({ children: [new Paragraph("c")] }), new TableCell({ children: [new Paragraph("d")] })],
+                    }),
+                ],
+            });
+
+            expect(cellWidthsOf(new Formatter().format(table))).to.deep.equal([
+                [dxa(3000), dxa(3000)],
+                [dxa(1000), dxa(2000), dxa(3000)],
+            ]);
+        });
+
+        it("keeps a cell's own width over its columns' widths", () => {
+            const table = percentTable({ columnWidths: [1000, 2000] });
+
+            expect(cellWidthsOf(new Formatter().format(table))[0]).to.deep.equal([
+                { "w:type": "pct", "w:w": 4500 },
+                { "w:type": "pct", "w:w": 500 },
+            ]);
+        });
+
+        it("gives no width to a cell past the columns given, or over columns of no width", () => {
+            expect(cellWidthsOf(new Formatter().format(twoColumnTable({ columnWidths: [3000] })))).to.deep.equal([[dxa(3000), undefined]]);
+            expect(cellWidthsOf(new Formatter().format(twoColumnTable({ columnWidths: [0, 3000] })))).to.deep.equal([
+                [undefined, dxa(3000)],
+            ]);
+        });
+
+        it("scales the cells' widths up to the table's width when it is wider than the columns, as Word and LibreOffice do", () => {
+            // Columns given as proportions of a table the page's width
+            const proportions = twoColumnTable({ width: { size: 100, type: WidthType.PERCENTAGE }, columnWidths: [20, 80] });
+            expect(cellWidthsOf(new Formatter().format(proportions))).to.deep.equal([[dxa(1805), dxa(7221)]]);
+            const wider = twoColumnTable({ width: { size: 9026, type: WidthType.DXA }, columnWidths: [2000, 3000] });
+            expect(cellWidthsOf(new Formatter().format(wider))).to.deep.equal([[dxa(3610), dxa(5416)]]);
+            // A table narrower than its columns, or without a width, keeps them
+            const narrower = twoColumnTable({ width: { size: 3000, type: WidthType.DXA }, columnWidths: [2000, 3000] });
+            expect(cellWidthsOf(new Formatter().format(narrower))).to.deep.equal([[dxa(2000), dxa(3000)]]);
+            // The grid is written as given
+            expect(gridOf(new Formatter().format(proportions))).to.deep.equal([col(20), col(80)]);
+        });
+
+        it("gives cells no width when the grid is derived rather than given", () => {
+            expect(cellWidthsOf(new Formatter().format(twoColumnTable()))).to.deep.equal([[undefined, undefined]]);
+        });
+
+        it("exposes the grid widths through ColumnWidths", () => {
+            expect(percentTable().ColumnWidths).to.deep.equal([8123, 903]);
+            expect(percentTable({ columnWidths: [1000, 2000] }).ColumnWidths).to.deep.equal([1000, 2000]);
+        });
+
+        it("accounts for the continuation cells inserted for rowSpan", () => {
+            const table = new Table({
+                width: { size: 100, type: WidthType.PERCENTAGE },
+                rows: [
+                    new TableRow({
+                        children: [
+                            new TableCell({ rowSpan: 2, width: { size: 30, type: WidthType.PERCENTAGE }, children: [new Paragraph("a")] }),
+                            new TableCell({ width: { size: 70, type: WidthType.PERCENTAGE }, children: [new Paragraph("b")] }),
+                        ],
+                    }),
+                    new TableRow({
+                        children: [new TableCell({ width: { size: 70, type: WidthType.PERCENTAGE }, children: [new Paragraph("c")] })],
+                    }),
+                ],
+            });
+
+            expect(gridOf(new Formatter().format(table))).to.deep.equal([col(2708), col(6318)]);
+        });
+
+        it("keeps the grid revision when the grid is derived", () => {
+            const table = twoColumnTable({ columnWidthsRevision: { id: 1, columnWidths: [1, 2] } });
+
+            expect(gridOf(new Formatter().format(table))).to.deep.equal([
+                col(4513),
+                col(4513),
+                { "w:tblGridChange": [{ _attr: { "w:id": 1 } }, { "w:tblGrid": [col(1), col(2)] }] },
+            ]);
+        });
+
+        it("creates an empty grid for a table without rows", () => {
+            expect(gridOf(new Formatter().format(new Table({ rows: [] })))).to.deep.equal({});
+        });
+
+        it("produces the same output when formatted more than once", () => {
+            const table = percentTable();
+            const first = new Formatter().format(table);
+            const second = new Formatter().format(table);
+
+            expect(second).to.deep.equal(first);
+            expect(second["w:tbl"].filter((x: any) => x["w:tblGrid"])).to.have.length(1);
+        });
+
+        it("resolves percentages against the page size and margins of the section the table is in", () => {
+            const doc = new File({
+                sections: [
+                    {
+                        properties: { page: { size: { width: 12240, height: 15840 }, margin: { left: 1440, right: 1440 } } },
+                        children: [percentTable()],
+                    },
+                ],
+            });
+
+            const tree = new Formatter().format(doc.Document.View.Body);
+
+            // Letter with 1 inch margins: 9360 twips of text width
+            expect(gridOf(tablesIn(tree, "w:body")[0])).to.deep.equal([col(8424), col(936)]);
+        });
+
+        it("resolves each table against its own section in a multi-section document", () => {
+            const doc = new File({
+                sections: [
+                    { properties: { page: { size: { width: 12240, height: 15840 } } }, children: [percentTable()] },
+                    {
+                        properties: { page: { size: { width: 12240, height: 15840, orientation: PageOrientation.LANDSCAPE } } },
+                        children: [percentTable()],
+                    },
+                ],
+            });
+
+            const tables = tablesIn(new Formatter().format(doc.Document.View.Body), "w:body");
+
+            expect(gridOf(tables[0])).to.deep.equal([col(8424), col(936)]);
+            // Landscape: 15840 - 2880 = 12960 twips of text width
+            expect(gridOf(tables[1])).to.deep.equal([col(11664), col(1296)]);
+        });
+
+        it("resolves a table in a header against the first section", () => {
+            const doc = new File({
+                sections: [
+                    {
+                        headers: { default: new Header({ children: [percentTable()] }) },
+                        properties: { page: { size: { width: 12240, height: 15840 } } },
+                        children: [],
+                    },
+                ],
+            });
+            const header = doc.Headers[0];
+
+            const tree = new Formatter().format(header.View, { file: doc, viewWrapper: header, stack: [] });
+
+            expect(gridOf(tablesIn(tree, "w:hdr")[0])).to.deep.equal([col(8424), col(936)]);
+        });
+
+        it("falls back to the default page when the document has no sections", () => {
+            const doc = new File({ sections: [] });
+
+            const tree = new Formatter().format(percentTable(), { file: doc, viewWrapper: doc.Document, stack: [] });
+
+            expect(gridOf(tree)).to.deep.equal([col(8123), col(903)]);
+        });
+
+        it("falls back to the default page when formatted without a document", () => {
+            const tree = new Formatter().format(percentTable(), { file: {} as any, viewWrapper: {} as any, stack: [] });
+
+            expect(gridOf(tree)).to.deep.equal([col(8123), col(903)]);
+        });
+
+        it("falls back to the default page when the cell on the stack is not in a row", () => {
+            const cell = new TableCell({ children: [] });
+
+            const tree = new Formatter().format(percentTable(), { stack: [new Paragraph(""), new Paragraph(""), cell] } as any);
+
+            expect(gridOf(tree)).to.deep.equal([col(8123), col(903)]);
+        });
+
+        it("falls back to the default page when the row on the stack is not in a table", () => {
+            const cell = new TableCell({ children: [] });
+            const row = new TableRow({ children: [cell] });
+
+            const tree = new Formatter().format(percentTable(), { stack: [new Paragraph(""), row, cell] } as any);
+
+            expect(gridOf(tree)).to.deep.equal([col(8123), col(903)]);
+        });
+
+        it("resolves a nested table against the cell it sits in", () => {
+            const inner = twoColumnTable({ width: { size: 100, type: WidthType.PERCENTAGE } });
+            const outer = new Table({
+                columnWidths: [3000, 6000],
+                rows: [
+                    new TableRow({
+                        children: [new TableCell({ children: [new Paragraph("a")] }), new TableCell({ children: [inner] })],
+                    }),
+                ],
+            });
+
+            new Formatter().format(outer);
+
+            expect(inner.ColumnWidths).to.deep.equal([3000, 3000]);
+        });
+
+        it("resolves a nested table against all the columns its cell spans", () => {
+            const inner = twoColumnTable({ width: { size: 50, type: WidthType.PERCENTAGE } });
+            const outer = new Table({
+                columnWidths: [3000, 6000],
+                rows: [new TableRow({ children: [new TableCell({ columnSpan: 2, children: [inner] })] })],
+            });
+
+            new Formatter().format(outer);
+
+            expect(inner.ColumnWidths).to.deep.equal([2250, 2250]);
+        });
+
+        it("resolves a nested table against a derived outer grid", () => {
+            const inner = twoColumnTable({ width: { size: 100, type: WidthType.PERCENTAGE } });
+            const outer = new Table({
+                rows: [
+                    new TableRow({
+                        children: [new TableCell({ children: [new Paragraph("a")] }), new TableCell({ children: [inner] })],
+                    }),
+                ],
+            });
+
+            new Formatter().format(outer);
+
+            expect(outer.ColumnWidths).to.deep.equal([4513, 4513]);
+            expect(inner.ColumnWidths).to.deep.equal([2257, 2257]);
+        });
+
+        it("falls back to the page when the outer grid has no column for the cell", () => {
+            const inner = twoColumnTable({ width: { size: 100, type: WidthType.PERCENTAGE } });
+            const outer = new Table({
+                columnWidths: [3000],
+                rows: [
+                    new TableRow({
+                        children: [new TableCell({ children: [new Paragraph("a")] }), new TableCell({ children: [inner] })],
+                    }),
+                ],
+            });
+
+            new Formatter().format(outer);
+
+            expect(inner.ColumnWidths).to.deep.equal([4513, 4513]);
+        });
+
+        it("falls back to the section the outer table is in when the outer grid has no column for the cell", () => {
+            const inner = twoColumnTable({ width: { size: 100, type: WidthType.PERCENTAGE } });
+            const outer = new Table({
+                columnWidths: [3000],
+                rows: [
+                    new TableRow({
+                        children: [new TableCell({ children: [new Paragraph("a")] }), new TableCell({ children: [inner] })],
+                    }),
+                ],
+            });
+            const doc = new File({
+                sections: [{ properties: { page: { size: { width: 12240, height: 15840 } } }, children: [outer] }],
+            });
+
+            new Formatter().format(doc.Document.View.Body);
+
+            // Letter with 1 inch margins: 9360 twips of text width
+            expect(inner.ColumnWidths).to.deep.equal([4680, 4680]);
+        });
+
+        describe("#getCellWidth", () => {
+            it("sums the grid columns the cell spans", () => {
+                const row = new TableRow({
+                    children: [
+                        new TableCell({ children: [new Paragraph("a")] }),
+                        new TableCell({ columnSpan: 2, children: [new Paragraph("b")] }),
+                    ],
+                });
+                const table = new Table({ columnWidths: [1000, 2000, 3000], rows: [row] });
+
+                expect(table.getCellWidth(row, row.cells[0])).to.equal(1000);
+                expect(table.getCellWidth(row, row.cells[1])).to.equal(5000);
+            });
+
+            it("returns undefined for a cell that is not in the row", () => {
+                const row = new TableRow({ children: [new TableCell({ children: [new Paragraph("a")] })] });
+                const table = new Table({ columnWidths: [1000], rows: [row] });
+
+                expect(table.getCellWidth(row, new TableCell({ children: [] }))).to.be.undefined;
             });
         });
     });
@@ -589,6 +1176,30 @@ describe("Table", () => {
                     WIDTHS,
                     BORDERS,
                 ],
+            });
+        });
+
+        it("writes a table lined up inline down the page and centered across it as a centered table in line with the text", () => {
+            const table = new Table({
+                rows: [
+                    new TableRow({
+                        children: [
+                            new TableCell({
+                                children: [new Paragraph("hello")],
+                            }),
+                        ],
+                    }),
+                ],
+                float: {
+                    horizontalAnchor: TableAnchorType.TEXT,
+                    verticalAnchor: TableAnchorType.TEXT,
+                    relativeHorizontalPosition: RelativeHorizontalPosition.CENTER,
+                    relativeVerticalPosition: RelativeVerticalPosition.INLINE,
+                },
+            });
+            const tree = new Formatter().format(table);
+            expect(tree["w:tbl"][0]).to.deep.equal({
+                "w:tblPr": [WIDTHS, { "w:jc": { _attr: { "w:val": "center" } } }, BORDERS],
             });
         });
     });

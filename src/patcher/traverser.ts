@@ -3,7 +3,8 @@
  *
  * @module
  */
-import type { Element } from "xml-js";
+
+import type { XmlElement as Element } from "@util/xml";
 
 import { type IRenderedParagraphNode, renderParagraphNode } from "./run-renderer";
 
@@ -32,7 +33,8 @@ const elementsToWrapper = (wrapper: ElementWrapper): readonly ElementWrapper[] =
  *
  * Uses breadth-first search to walk through the XML structure, identifying
  * all paragraph elements (w:p) and rendering their text content along with
- * positional information.
+ * positional information. The replacer relies on this order: shallower
+ * paragraphs come first, and at the same depth, earlier ones come first.
  *
  * @param node - The root XML element to traverse
  * @returns Array of rendered paragraph nodes with text content and positions
@@ -44,9 +46,8 @@ const elementsToWrapper = (wrapper: ElementWrapper): readonly ElementWrapper[] =
  * ```
  */
 export const traverse = (node: Element): readonly IRenderedParagraphNode[] => {
-    let renderedParagraphs: readonly IRenderedParagraphNode[] = [];
+    const renderedParagraphs: IRenderedParagraphNode[] = [];
 
-    // eslint-disable-next-line functional/prefer-readonly-type
     const queue: ElementWrapper[] = [
         ...elementsToWrapper({
             element: node,
@@ -55,16 +56,18 @@ export const traverse = (node: Element): readonly IRenderedParagraphNode[] => {
         }),
     ];
 
-    let currentNode: ElementWrapper | undefined;
-    while (queue.length > 0) {
-        // eslint-disable-next-line functional/immutable-data
-        currentNode = queue.shift()!; // This is safe because we check the length of the queue
-
+    // for...of visits the elements pushed while it runs, so the queue is read in order without shift(), which moves every
+    // remaining element each time and made the traversal quadratic
+    for (const currentNode of queue) {
         if (currentNode.element.name === "w:p") {
-            renderedParagraphs = [...renderedParagraphs, renderParagraphNode(currentNode)];
+            // eslint-disable-next-line functional/immutable-data
+            renderedParagraphs.push(renderParagraphNode(currentNode));
         }
-        // eslint-disable-next-line functional/immutable-data
-        queue.push(...elementsToWrapper(currentNode));
+        // One at a time: queue.push(...children) throws on a body with more children than a call can take as arguments
+        for (const child of elementsToWrapper(currentNode)) {
+            // eslint-disable-next-line functional/immutable-data
+            queue.push(child);
+        }
     }
 
     return renderedParagraphs;

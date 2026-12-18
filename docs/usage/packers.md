@@ -6,9 +6,20 @@ Packers works in both a node and browser environment (Angular etc). Now, the pac
 
 ### Export as Buffer
 
-This will return a NodeJS `Buffer`. If this is used in the browser, it will return a `UInt8Array` instead.
+This gives a Node.js `Buffer`. A browser has no `Buffer`, so there it rejects with "nodebuffer is not supported by this platform". Use [`toBlob`](#export-as-blob) or [`toArrayBuffer`](#export-as-arraybuffer) in a browser.
 
-```ts
+```ts live
+import * as fs from "fs";
+import { Document, Packer, Paragraph } from "docx";
+
+const doc = new Document({
+    sections: [
+        {
+            children: [new Paragraph("Hello World")],
+        },
+    ],
+});
+
 Packer.toBuffer(doc).then((buffer) => {
     fs.writeFileSync("My Document.docx", buffer);
 });
@@ -16,7 +27,17 @@ Packer.toBuffer(doc).then((buffer) => {
 
 ### Export as string
 
-```ts
+```ts live
+import { Document, Packer, Paragraph } from "docx";
+
+const doc = new Document({
+    sections: [
+        {
+            children: [new Paragraph("Hello World")],
+        },
+    ],
+});
+
 Packer.toString(doc).then((string) => {
     console.log(string);
 });
@@ -24,7 +45,17 @@ Packer.toString(doc).then((string) => {
 
 ### Export as a `base64` string
 
-```ts
+```ts live
+import { Document, Packer, Paragraph } from "docx";
+
+const doc = new Document({
+    sections: [
+        {
+            children: [new Paragraph("Hello World")],
+        },
+    ],
+});
+
 Packer.toBase64String(doc).then((string) => {
     console.log(string);
 });
@@ -53,21 +84,42 @@ Packer.toArrayBuffer(doc).then((arrayBuffer) => {
 
 ### Export as a Stream
 
-```ts
-Packer.toStream(doc).then((stream) => {
-    // read from stream
+This gives a Node.js stream, which emits the document as one `Buffer` and then ends. A browser has no `Buffer`, so there the stream emits an `error` event instead. Use [`toBlob`](#export-as-blob) in a browser.
+
+```ts live
+import { Document, Packer, Paragraph } from "docx";
+
+const doc = new Document({
+    sections: [
+        {
+            children: [new Paragraph("Hello World")],
+        },
+    ],
 });
+
+const stream = Packer.toStream(doc);
+// read from stream
 ```
 
 ### Export using optional arguments
 
 The `Packer` methods support 2 optional arguments.
 
-The first is for controlling the indentation of the xml and should be a `boolean` or `keyof typeof PrettifyType`.
+The first is for controlling the indentation of the xml and should be a `boolean` or a value from `PrettifyType`.
 
 The second is an array of subfile overrides (`{path: string, data: string}[]`). These overrides can be used to write additional subfiles to the result or even override default subfiles in the case that the default handling of these subfiles does not meet your needs.
 
-```ts
+```ts live
+import { Document, Packer, Paragraph } from "docx";
+
+const doc = new Document({
+    sections: [
+        {
+            children: [new Paragraph("Hello World")],
+        },
+    ],
+});
+
 const overrides = [{ path: "word/commentsExtended.xml", data: "string_data" }];
 Packer.toString(doc, true, overrides).then((string) => {
     console.log(string);
@@ -78,7 +130,17 @@ Packer.toString(doc, true, overrides).then((string) => {
 
 You can also use the lower-level `Packer.pack` method to export to any specified type.
 
-```ts
+```ts live
+import { Document, Packer, Paragraph } from "docx";
+
+const doc = new Document({
+    sections: [
+        {
+            children: [new Paragraph("Hello World")],
+        },
+    ],
+});
+
 Packer.pack(doc, "string").then((string) => {
     console.log(string);
 });
@@ -86,10 +148,10 @@ Packer.pack(doc, "string").then((string) => {
 
 ## Demos
 
-[Export to Base64 Example](https://raw.githubusercontent.com/dolanmiu/docx/master/demo/19-export-to-base64.ts ":include")
+[Export to Base64 Example](https://raw.githubusercontent.com/dolanmiu/docx/master/demo/exporting/base64-string.ts ":include")
 
-_Source: https://github.com/dolanmiu/docx/blob/master/demo/19-export-to-base64.ts_
+_Source: https://github.com/dolanmiu/docx/blob/master/demo/exporting/base64-string.ts_
 
-[Node.js Stream Example](https://raw.githubusercontent.com/dolanmiu/docx/master/demo/74-nodejs-stream.ts ":include")
+[Node.js Stream Example](https://raw.githubusercontent.com/dolanmiu/docx/master/demo/exporting/node-stream.ts ":include")
 
-_Source: https://github.com/dolanmiu/docx/blob/master/demo/74-nodejs-stream.ts_
+_Source: https://github.com/dolanmiu/docx/blob/master/demo/exporting/node-stream.ts_

@@ -10,9 +10,13 @@
  */
 import { LineRuleType } from "@file/paragraph";
 import { UnderlineType } from "@file/paragraph/run/underline";
+import { TableProperties } from "@file/table/table-properties";
+import { WidthType } from "@file/table/table-width";
+import type { IContext, IXmlableObject } from "@file/xml-components";
 
 import { type IBaseCharacterStyleOptions, StyleForCharacter } from "./character-style";
 import { type IBaseParagraphStyleOptions, type IParagraphStyleOptions, StyleForParagraph } from "./paragraph-style";
+import { Style } from "./style";
 
 /**
  * Base class for heading styles.
@@ -193,6 +197,106 @@ export class ListParagraph extends StyleForParagraph {
 }
 
 /**
+ * Represents the Caption paragraph style.
+ *
+ * Word gives the captions it inserts (References > Insert Caption) the paragraph style named "caption", and this is that
+ * style as Word writes it: small italic text in the theme's second dark color, with space after it.
+ */
+export class CaptionStyle extends StyleForParagraph {
+    public constructor(options: IBaseParagraphStyleOptions) {
+        super({
+            id: "Caption",
+            name: "caption",
+            basedOn: "Normal",
+            next: "Normal",
+            uiPriority: 35,
+            semiHidden: true,
+            unhideWhenUsed: true,
+            quickFormat: true,
+            paragraph: {
+                spacing: {
+                    after: 200,
+                },
+            },
+            run: {
+                italics: true,
+                color: { theme: "dark2" },
+                size: 18,
+            },
+            ...options,
+        });
+    }
+}
+
+/**
+ * Represents the Bibliography paragraph style.
+ *
+ * Word gives the paragraphs of the bibliographies it writes (References > Bibliography) the paragraph style named
+ * "Bibliography", and this is that style as Word writes it. It has no formatting of its own: each style of citation,
+ * such as APA, indents the paragraphs of its bibliography itself.
+ */
+export class BibliographyStyle extends StyleForParagraph {
+    public constructor(options: IBaseParagraphStyleOptions) {
+        super({
+            id: "Bibliography",
+            name: "Bibliography",
+            basedOn: "Normal",
+            next: "Normal",
+            uiPriority: 37,
+            unhideWhenUsed: true,
+            ...options,
+        });
+    }
+}
+
+// The formatted TOC 1 to TOC 9 styles of docx's own, which a style of the document's with their name replaces
+const tableOfContentsStyles = new WeakSet<object>();
+
+/**
+ * Whether a formatted style is one of docx's TOC 1 to TOC 9 styles, which a style with its name replaces, such as one in
+ * a template saved by Word in another language, with an id of its own.
+ */
+export const isDefaultTableOfContentsStyle = (style: object): boolean => tableOfContentsStyles.has(style);
+
+/**
+ * Represents a TOC 1 to TOC 9 paragraph style, the style of the entries at a level of a table of contents.
+ *
+ * Word gives the entries it writes the paragraph styles named "toc 1" to "toc 9", and adds the styles when the
+ * document doesn't have them: with 5 points of space after, and each level indented by the size of the Normal style's
+ * font more than the level above. Without them, LibreOffice indents no level once it updates the table. Like Word's,
+ * they are hidden until they are used.
+ */
+export class TableOfContentsStyle extends StyleForParagraph {
+    /**
+     * @param level - The level of the entries, 1 to 9
+     * @param levelIndent - How much more each level is indented than the level above, in twips
+     */
+    public constructor(level: number, levelIndent: number) {
+        super({
+            id: `TOC${level}`,
+            name: `toc ${level}`,
+            basedOn: "Normal",
+            next: "Normal",
+            uiPriority: 39,
+            semiHidden: true,
+            unhideWhenUsed: true,
+            paragraph: {
+                spacing: {
+                    after: 100,
+                },
+                ...(level > 1 ? { indent: { left: (level - 1) * levelIndent } } : {}),
+            },
+        });
+    }
+
+    public prepForXml(context: IContext): IXmlableObject {
+        const xml = super.prepForXml(context) as IXmlableObject;
+        tableOfContentsStyles.add(xml);
+        return xml;
+    }
+}
+
+/**
  * Represents the Footnote Text paragraph style.
  *
  * Used for the text content of footnotes with smaller font size and tighter spacing.
@@ -354,5 +458,45 @@ export class HyperlinkStyle extends StyleForCharacter {
             },
             ...options,
         });
+    }
+}
+
+/**
+ * Represents the Line Number character style.
+ *
+ * Word draws a section's line numbers in the character style named "line number", whatever its id, so this style
+ * formats them. Like Word's, it has no formatting of its own, so line numbers take the document defaults.
+ */
+export class LineNumberStyle extends StyleForCharacter {
+    public constructor(options: IBaseCharacterStyleOptions) {
+        super({
+            id: "LineNumber",
+            name: "line number",
+            basedOn: "DefaultParagraphFont",
+            semiHidden: true,
+            ...options,
+        });
+    }
+}
+
+/**
+ * Represents the Normal Table style, the default style of tables.
+ *
+ * It gives cells the margins Word gives the tables it makes: 108 twips (0.075 inches) on the left and right. Without a
+ * default table style, Word gives cells no margins, so their text touches the borders, where LibreOffice and other
+ * applications use these margins.
+ */
+export class NormalTableStyle extends Style {
+    public constructor() {
+        super(
+            { type: "table", styleId: "TableNormal", default: true },
+            { name: "Normal Table", uiPriority: 99, semiHidden: true, unhideWhenUsed: true },
+        );
+        this.root.push(
+            new TableProperties({
+                indent: { size: 0, type: WidthType.DXA },
+                cellMargin: { top: 0, left: 108, bottom: 0, right: 108 },
+            }),
+        );
     }
 }

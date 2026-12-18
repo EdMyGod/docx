@@ -10,7 +10,7 @@ Similar to `Text Frames`, but the difference being that it is `VML` `Shape` base
 
 Create a text box with basic content:
 
-```ts
+```ts live
 import { Document, Paragraph, TextRun, Textbox } from "docx";
 
 const doc = new Document({
@@ -44,27 +44,27 @@ const doc = new Document({
 
 ## Sizing
 
-### Fixed Size
+`width` sets a text box's width, so give every text box a `style` with one. Without a `style`, Word draws the box 50pt wide and LibreOffice gives it no width at all.
 
-```ts
-new Textbox({
-    children: [new Paragraph("Fixed size textbox")],
-    style: {
-        width: "200pt",
-        height: "100pt",
-    },
-});
-```
+Word, WPS Office, LibreOffice and Pages make a text box as tall as its text, whatever its `height`, which is how tall applications that don't, such as the preview on this page, draw it. A `style` without a `height`, or with `"auto"`, is written 1 inch tall, as WPS Office makes a box of auto height too short, cutting off its last line.
 
-### Auto Height
+```ts live
+import { Document, Paragraph, Textbox } from "docx";
 
-```ts
-new Textbox({
-    children: [new Paragraph("Auto height based on content")],
-    style: {
-        width: "200pt",
-        height: "auto",
-    },
+const doc = new Document({
+    sections: [
+        {
+            children: [
+                new Textbox({
+                    children: [new Paragraph("As tall as its text")],
+                    style: {
+                        width: "200pt",
+                        height: "auto",
+                    },
+                }),
+            ],
+        },
+    ],
 });
 ```
 
@@ -72,14 +72,24 @@ new Textbox({
 
 Align the textbox horizontally:
 
-```ts
-new Textbox({
-    alignment: "center",
-    children: [new Paragraph("Centered textbox")],
-    style: {
-        width: "200pt",
-        height: "auto",
-    },
+```ts live
+import { Document, Paragraph, Textbox } from "docx";
+
+const doc = new Document({
+    sections: [
+        {
+            children: [
+                new Textbox({
+                    alignment: "center",
+                    children: [new Paragraph("Centered textbox")],
+                    style: {
+                        width: "200pt",
+                        height: "auto",
+                    },
+                }),
+            ],
+        },
+    ],
 });
 ```
 
@@ -89,24 +99,63 @@ Available alignment values:
 - `"center"` - Center on page
 - `"right"` - Align to right margin
 
+## In a Paragraph
+
+A text box can also be one of a paragraph's children, such as after some text. It is then part of that paragraph, and its own paragraph options, such as `alignment`, don't apply:
+
+```ts live
+import { Document, Paragraph, TextRun, Textbox } from "docx";
+
+const doc = new Document({
+    sections: [
+        {
+            children: [
+                new Paragraph({
+                    children: [
+                        new TextRun("See the note: "),
+                        new Textbox({
+                            children: [new Paragraph("A note")],
+                            style: {
+                                width: "200pt",
+                                height: "auto",
+                            },
+                        }),
+                    ],
+                }),
+            ],
+        },
+    ],
+});
+```
+
 ## Multiple Paragraphs
 
 Text boxes can contain multiple paragraphs:
 
-```ts
-new Textbox({
-    children: [
-        new Paragraph({
-            text: "Title",
-            heading: HeadingLevel.HEADING_2,
-        }),
-        new Paragraph("First paragraph of content."),
-        new Paragraph("Second paragraph of content."),
+```ts live
+import { Document, HeadingLevel, Paragraph, Textbox } from "docx";
+
+const doc = new Document({
+    sections: [
+        {
+            children: [
+                new Textbox({
+                    children: [
+                        new Paragraph({
+                            text: "Title",
+                            heading: HeadingLevel.HEADING_2,
+                        }),
+                        new Paragraph("First paragraph of content."),
+                        new Paragraph("Second paragraph of content."),
+                    ],
+                    style: {
+                        width: "300pt",
+                        height: "auto",
+                    },
+                }),
+            ],
+        },
     ],
-    style: {
-        width: "300pt",
-        height: "auto",
-    },
 });
 ```
 
@@ -114,28 +163,38 @@ new Textbox({
 
 Apply formatting to text within the textbox:
 
-```ts
-new Textbox({
-    children: [
-        new Paragraph({
-            alignment: AlignmentType.CENTER,
+```ts live
+import { AlignmentType, Document, Paragraph, TextRun, Textbox } from "docx";
+
+const doc = new Document({
+    sections: [
+        {
             children: [
-                new TextRun({
-                    text: "Important Notice",
-                    bold: true,
-                    size: 28,
+                new Textbox({
+                    children: [
+                        new Paragraph({
+                            alignment: AlignmentType.CENTER,
+                            children: [
+                                new TextRun({
+                                    text: "Important Notice",
+                                    bold: true,
+                                    size: 28,
+                                }),
+                            ],
+                        }),
+                        new Paragraph({
+                            alignment: AlignmentType.CENTER,
+                            children: [new TextRun("This is highlighted information")],
+                        }),
+                    ],
+                    style: {
+                        width: "250pt",
+                        height: "auto",
+                    },
                 }),
             ],
-        }),
-        new Paragraph({
-            alignment: AlignmentType.CENTER,
-            children: [new TextRun("This is highlighted information")],
-        }),
+        },
     ],
-    style: {
-        width: "250pt",
-        height: "auto",
-    },
 });
 ```
 
@@ -143,8 +202,8 @@ new Textbox({
 
 Sidebar callout box:
 
-```ts
-import { AlignmentType, Document, HeadingLevel, Packer, Paragraph, TextRun, Textbox } from "docx";
+```ts live
+import { AlignmentType, Document, Packer, Paragraph, TextRun, Textbox } from "docx";
 import * as fs from "fs";
 
 const doc = new Document({
@@ -193,16 +252,16 @@ Packer.toBuffer(doc).then((buffer) => {
 
 ## Text Box vs Text Frame
 
-| Feature       | Text Box            | Text Frame        |
-| ------------- | ------------------- | ----------------- |
-| Based on      | VML Shape           | Paragraph framing |
-| Positioning   | More flexible       | Limited           |
-| Compatibility | Older Word versions | Modern Word       |
+| Feature       | Text Box (`Textbox`) | Text Frame (`frame`) | Shape (`ShapeRun`)  |
+| ------------- | -------------------- | -------------------- | ------------------- |
+| Based on      | VML shape            | Paragraph framing    | DrawingML shape     |
+| Fill, outline | No                   | Paragraph borders    | Yes                 |
+| Compatibility | All Word versions    | All Word versions    | Word 2010 and later |
 
-For most use cases, **Text Frames** are recommended. See [Text Frames](usage/text-frames.md) for more information.
+For new documents, use a [`ShapeRun`](usage/shapes.md#text-in-shapes) from `docx/shapes`, with paragraphs in `children`. It is the text box Word makes when you insert one, and the one other applications such as Google Docs and LibreOffice expect. See [Text Frames](usage/text-frames.md#text-frames-or-text-boxes) for when to use a text frame instead.
 
 ## Demo
 
-[Example](https://raw.githubusercontent.com/dolanmiu/docx/master/demo/94-texbox.ts ":include")
+[Example](https://raw.githubusercontent.com/dolanmiu/docx/master/demo/text-boxes/text-box.ts ":include")
 
-_Source: https://github.com/dolanmiu/docx/blob/master/demo/94-texbox.ts_
+_Source: https://github.com/dolanmiu/docx/blob/master/demo/text-boxes/text-box.ts_

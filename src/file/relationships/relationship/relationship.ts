@@ -25,7 +25,33 @@ export type RelationshipType =
     | "http://schemas.openxmlformats.org/officeDocument/2006/relationships/endnotes"
     | "http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments"
     | "http://schemas.microsoft.com/office/2011/relationships/commentsExtended"
-    | "http://schemas.openxmlformats.org/officeDocument/2006/relationships/font";
+    | "http://schemas.microsoft.com/office/2016/09/relationships/commentsIds"
+    | "http://schemas.openxmlformats.org/officeDocument/2006/relationships/font"
+    | "http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart"
+    | "http://schemas.openxmlformats.org/officeDocument/2006/relationships/package";
+
+/**
+ * The types of the relationships to a document's macros: to its VBA project, and from that to the events it handles.
+ * Only the document adds these, so a package part's relationship can't be one of them.
+ */
+export type MacroRelationshipType =
+    | "http://schemas.microsoft.com/office/2006/relationships/vbaProject"
+    | "http://schemas.microsoft.com/office/2006/relationships/wordVbaData";
+
+/**
+ * The types of the relationships to a document's sources, which are in a custom XML part, and from that part to its
+ * properties.
+ */
+export type CustomXmlRelationshipType =
+    | "http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXml"
+    | "http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXmlProps";
+
+/**
+ * The type of the relationship to an OLE object that isn't a package, such as a file docx/embedded-files embeds in an
+ * OLE package. It isn't one of the {@link RelationshipType}s, as a {@link PackagePart} gives its relationship type in its
+ * options, which a part made with a relationship type of that union can be read for.
+ */
+export type OleObjectRelationshipType = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/oleObject";
 
 /**
  * Target mode types for relationships.
@@ -39,7 +65,7 @@ export const TargetModeType = {
 
 type IRelationshipAttributes = {
     readonly id: string;
-    readonly type: RelationshipType;
+    readonly type: RelationshipType | MacroRelationshipType | OleObjectRelationshipType | CustomXmlRelationshipType;
     readonly target: string;
     readonly targetMode?: (typeof TargetModeType)[keyof typeof TargetModeType];
 };
@@ -62,7 +88,7 @@ type IRelationshipAttributes = {
 
 export const createRelationship = (
     id: string,
-    type: RelationshipType,
+    type: RelationshipType | MacroRelationshipType | OleObjectRelationshipType | CustomXmlRelationshipType,
     target: string,
     targetMode?: (typeof TargetModeType)[keyof typeof TargetModeType],
 ): XmlComponent =>

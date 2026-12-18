@@ -8,11 +8,13 @@
  *
  * @module
  */
-import { XmlComponent } from "@file/xml-components";
+import { fillPartPageNumbers } from "@file/document/body/page-numbers";
+import { type IContext, type IXmlableObject, XmlComponent } from "@file/xml-components";
 
 import { LineRuleType, Paragraph } from "../paragraph";
 import { Footnote, FootnoteType } from "./footnote/footnote";
 import { ContinuationSeperatorRun } from "./footnote/run/continuation-seperator-run";
+import type { NoteContent } from "./footnote/run/reference-run";
 import { SeperatorRun } from "./footnote/run/seperator-run";
 import { FootnotesAttributes } from "./footnotes-attributes";
 
@@ -59,6 +61,11 @@ import { FootnotesAttributes } from "./footnotes-attributes";
  * ```
  */
 export class FootNotes extends XmlComponent {
+    // The footnotes that reference runs bring with them, by their runs, with the ids they are given
+    private readonly ownNotes = new Map<object, number>();
+    // The highest id of the footnotes, so the one after it is free
+    private highestId = 0;
+
     public constructor() {
         super("w:footnotes");
 
@@ -123,14 +130,54 @@ export class FootNotes extends XmlComponent {
      * Creates and adds a new footnote to the collection.
      *
      * @param id - Unique numeric identifier for the footnote
-     * @param paragraph - Array of paragraphs that make up the footnote content
+     * @param paragraph - The paragraphs and tables that make up the footnote content
      */
-    public createFootNote(id: number, paragraph: readonly Paragraph[]): void {
+    public createFootNote(id: number, paragraph: NoteContent["children"]): void {
         const footnote = new Footnote({
             id: id,
             children: paragraph,
         });
 
         this.root.push(footnote);
+        if (Number.isFinite(id)) {
+            // eslint-disable-next-line functional/immutable-data
+            this.highestId = Math.max(this.highestId, Math.floor(id));
+        }
+    }
+
+    /**
+     * The id of the footnote that a reference run brings with it, which is added to the footnotes the first time the
+     * run is written, with an id no other footnote has. Word has footnotes only in a document's body, so a run written
+     * anywhere else, such as in a header, has none, and its footnote isn't added.
+     *
+     * @internal
+     * @param reference - The run, which has the same footnote each time it is written
+     * @param footnote - The footnote's content
+     * @param context - The context the run is written in
+     * @returns The footnote's id, or undefined outside the document's body
+     */
+    public idOf(reference: object, footnote: NoteContent, context: IContext): number | undefined {
+        if (context.viewWrapper !== context.file.Document) {
+            return undefined;
+        }
+        const existing = this.ownNotes.get(reference);
+        if (existing !== undefined) {
+            return existing;
+        }
+        const id = this.highestId + 1;
+        this.createFootNote(id, footnote.children);
+        // eslint-disable-next-line functional/immutable-data
+        this.ownNotes.set(reference, id);
+        return id;
+    }
+
+    /**
+     * Formats the footnotes, with the page numbers worked out for their document written into their fields, when the
+     * document's body is written with an estimate of its pages.
+     */
+    public override prepForXml(context: IContext): IXmlableObject | undefined {
+        const xml = super.prepForXml(context);
+        fillPartPageNumbers(xml, context);
+        return xml;
     }
 }

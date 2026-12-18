@@ -639,7 +639,7 @@ describe("traverser", () => {
                     runs: [
                         {
                             end: 18,
-                            index: 0,
+                            path: [0],
                             parts: [
                                 {
                                     end: 18,
@@ -667,7 +667,7 @@ describe("traverser", () => {
                         {
                             text: "What a {{bold}} text!",
                             parts: [{ text: "What a {{bold}} text!", index: 1, start: 0, end: 20 }],
-                            index: 0,
+                            path: [0],
                             start: 0,
                             end: 20,
                         },
@@ -688,7 +688,7 @@ describe("traverser", () => {
                         {
                             text: "What a {{bold}} text!",
                             parts: [{ text: "What a {{bold}} text!", index: 1, start: 0, end: 20 }],
-                            index: 0,
+                            path: [0],
                             start: 0,
                             end: 20,
                         },
@@ -709,15 +709,15 @@ describe("traverser", () => {
                         {
                             text: "This is a {{head",
                             parts: [{ text: "This is a {{head", index: 0, start: 0, end: 15 }],
-                            index: 1,
+                            path: [1],
                             start: 0,
                             end: 15,
                         },
-                        { text: "er", parts: [{ text: "er", index: 0, start: 16, end: 17 }], index: 2, start: 16, end: 17 },
+                        { text: "er", parts: [{ text: "er", index: 0, start: 16, end: 17 }], path: [2], start: 16, end: 17 },
                         {
                             text: "_adjective}} don’t you think?",
                             parts: [{ text: "_adjective}} don’t you think?", index: 0, start: 18, end: 46 }],
-                            index: 3,
+                            path: [3],
                             start: 18,
                             end: 46,
                         },
@@ -726,6 +726,45 @@ describe("traverser", () => {
                     pathToParagraph: [0, 0, 0, 14],
                 },
             ]);
+        });
+
+        // More children than queue.push(...children) can take as arguments, about 124,000 on Node 24, and enough that
+        // shift() or copying the result array on every paragraph takes tens of seconds, so the test fails if any of them
+        // comes back. Without them, the traversal takes about 200 ms.
+        it("should find every paragraph, in order, of a body with 150,000 paragraphs", () => {
+            const count = 150_000;
+            const mockDoc = {
+                elements: [
+                    {
+                        type: "element",
+                        name: "w:document",
+                        elements: [
+                            {
+                                type: "element",
+                                name: "w:body",
+                                elements: Array.from({ length: count }, (_, i) => ({
+                                    type: "element",
+                                    name: "w:p",
+                                    elements: [
+                                        {
+                                            type: "element",
+                                            name: "w:r",
+                                            elements: [
+                                                { type: "element", name: "w:t", elements: [{ type: "text", text: `Paragraph ${i}` }] },
+                                            ],
+                                        },
+                                    ],
+                                })),
+                            },
+                        ],
+                    },
+                ],
+            };
+
+            const output = findLocationOfText(mockDoc as unknown as Parameters<typeof findLocationOfText>[0], "Paragraph");
+            expect(output).to.have.lengthOf(count);
+            // The index of the first paragraph out of place, if any
+            expect(output.findIndex((paragraph, i) => paragraph.text !== `Paragraph ${i}`)).to.equal(-1);
         });
     });
 });

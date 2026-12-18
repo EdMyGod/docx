@@ -1,3 +1,4 @@
+import type { ImageLocksOptions } from "@file/drawing/image-locks";
 import { BuilderElement, type XmlComponent } from "@file/xml-components";
 
 import { GraphicFrameLocks } from "./graphic-frame-locks/graphic-frame-locks";
@@ -20,9 +21,11 @@ import { GraphicFrameLocks } from "./graphic-frame-locks/graphic-frame-locks";
  *   </xsd:sequence>
  * </xsd:complexType>
  * ```
+ *
+ * @param locks - What Word stops a person doing to the drawing. Its aspect ratio is locked unless `aspectRatio` is `false`
  */
-export const createGraphicFrameProperties = (): XmlComponent =>
+export const createGraphicFrameProperties = ({ aspectRatio = true, selection, size }: ImageLocksOptions = {}): XmlComponent =>
     new BuilderElement({
         name: "wp:cNvGraphicFramePr",
-        children: [new GraphicFrameLocks()],
+        children: aspectRatio || selection || size ? [new GraphicFrameLocks({ selection, aspectRatio, size })] : [],
     });

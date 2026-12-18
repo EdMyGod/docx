@@ -88,16 +88,16 @@ export type RelativeMeasure = `${"-" | ""}${number}${"em" | "ex"}`;
  *
  * @param val - The number to validate and convert
  * @returns The floored integer value
- * @throws Error if the value is NaN
+ * @throws Error if the value is NaN or infinite, which no integer can be written as
  *
  * @example
  * ```typescript
  * const num = decimalNumber(10.7); // Returns 10
- * const negative = decimalNumber(-5.3); // Returns -5
+ * const negative = decimalNumber(-5.3); // Returns -6
  * ```
  */
 export const decimalNumber = (val: number): number => {
-    if (isNaN(val)) {
+    if (!Number.isFinite(val)) {
         throw new Error(`Invalid value '${val}' specified. Must be an integer.`);
     }
     return Math.floor(val);
@@ -110,7 +110,7 @@ export const decimalNumber = (val: number): number => {
  *
  * @param val - The number to validate and convert
  * @returns The floored positive integer value
- * @throws Error if the value is NaN or negative
+ * @throws Error if the value is NaN, infinite or negative
  *
  * @example
  * ```typescript
@@ -146,7 +146,10 @@ export const unsignedDecimalNumber = (val: number): number => {
  */
 const hexBinary = (val: string, length: number): string => {
     const expectedLength = length * 2;
-    if (val.length !== expectedLength || isNaN(Number(`0x${val}`))) {
+    // A regular expression, not Number(`0x${val}`): Number tolerates trailing
+    // whitespace, so "FF000 " passed as a 6-digit color and was written into
+    // the XML as-is, where ST_HexColor does not allow it.
+    if (typeof val !== "string" || !new RegExp(`^[0-9a-fA-F]{${expectedLength}}$`).test(val)) {
         throw new Error(`Invalid hex value '${val}'. Expected ${expectedLength} digit hex value`);
     }
     return val;
@@ -219,6 +222,49 @@ export const universalMeasureValue = (val: UniversalMeasure): UniversalMeasure =
     const unit = val.slice(-2);
     const amount = val.substring(0, val.length - 2);
     return `${Number(amount)}${unit}` as UniversalMeasure;
+};
+
+/**
+ * Twips per unit for each universal measure suffix.
+ *
+ * 1 inch = 72 points = 1440 twips; 1 pica = 12 points.
+ */
+const TWIPS_PER_UNIT: Readonly<Record<string, number>> = {
+    in: 1440,
+    cm: 1440 / 2.54,
+    mm: 1440 / 25.4,
+    pt: 20,
+    pc: 240,
+    pi: 240,
+};
+
+/**
+ * Converts a universal measure (or a value already in twips) into twips.
+ *
+ * Numbers are assumed to already be in twips and are returned unchanged.
+ * Strings are converted according to their unit suffix.
+ *
+ * @param val - A number of twips or a universal measure such as "10mm" or "1.5in"
+ * @returns The equivalent number of twips (not rounded)
+ *
+ * @example
+ * ```typescript
+ * universalMeasureToTwips(720); // Returns 720
+ * universalMeasureToTwips("1in"); // Returns 1440
+ * universalMeasureToTwips("2.54cm"); // Returns 1440
+ * ```
+ */
+export const universalMeasureToTwips = (val: UniversalMeasure | number): number => {
+    if (typeof val === "number") {
+        return val;
+    }
+    const unit = val.slice(-2);
+    const amount = Number(val.substring(0, val.length - 2));
+    const twipsPerUnit = TWIPS_PER_UNIT[unit];
+    if (twipsPerUnit === undefined || Number.isNaN(amount)) {
+        throw new Error(`Invalid universal measure '${val}'. Expected a number followed by mm, cm, in, pt, pc or pi.`);
+    }
+    return amount * twipsPerUnit;
 };
 
 /**
@@ -388,10 +434,7 @@ export const measurementOrPercentValue = (val: number | Percentage | UniversalMe
     if (typeof val === "number") {
         return decimalNumber(val);
     }
-    if (val.slice(-1) === "%") {
-        return percentageValue(val as Percentage);
-    }
-    return universalMeasureValue(val as UniversalMeasure);
+    return val.slice(-1) === "%" ? percentageValue(val as Percentage) : universalMeasureValue(val as UniversalMeasure);
 };
 
 /**

@@ -9,15 +9,17 @@
  * @module
  */
 import { FileChild } from "@file/file-child";
-import { InternalHyperlink, Paragraph, type TabStopDefinition } from "@file/paragraph";
+import { InternalHyperlink, LeaderType, Paragraph, type TabStopDefinition } from "@file/paragraph";
 import { Run, Tab } from "@file/paragraph/run";
-import { createBegin, createEnd, createSeparate } from "@file/paragraph/run/field";
+import { createEnd, createSeparate } from "@file/paragraph/run/field";
 import { Text } from "@file/paragraph/run/run-components/text";
-import type { XmlComponent } from "@file/xml-components";
+import { DEFAULT_AVAILABLE_WIDTH } from "@file/table/column-widths";
+import type { IContext, IXmlableObject, XmlComponent } from "@file/xml-components";
 
 import { FieldInstruction } from "./field-instruction";
+import { type HeadingEntriesOptions, beginOf, recordTableOfContents } from "./heading-entries";
 import { StructuredDocumentTagContent } from "./sdt-content";
-import { StructuredDocumentTagProperties } from "./sdt-properties";
+import { StructuredDocumentTagProperties, createDocumentPartObject } from "./sdt-properties";
 import type { ITableOfContentsOptions } from "./table-of-contents-properties";
 
 type ToCEntry = {
@@ -32,6 +34,15 @@ type ToCEntry = {
  *
  * TableOfContents creates an auto-generated list of document headings
  * with page numbers. It uses a TOC field code to generate entries.
+ *
+ * Unless it is given `cachedEntries` or `contentChildren`, it is written with an
+ * entry for each heading its options include, linked to a bookmark on the heading,
+ * so it isn't empty before Word updates it or in applications that don't update it.
+ * The page numbers are left for Word to fill in when it updates the field, unless the document's `pageNumbers`
+ * writes them.
+ *
+ * It is written in a content control of Word's Table of Contents gallery, as Word writes its own, so Word shows it as a
+ * table of contents, with Update Table, rather than as a content control named by its alias.
  *
  * Reference: http://officeopenxml.com/WPtableOfContents.php
  *
@@ -57,12 +68,16 @@ type ToCEntry = {
  * ```
  */
 export class TableOfContents extends FileChild {
+    /** What it is filled in with from the headings, when it isn't given its content */
+    private readonly fromHeadings?: Omit<HeadingEntriesOptions, "textWidth">;
+
     public constructor(
         alias: string = "Table of Contents",
         {
             contentChildren = [],
             cachedEntries = [],
-            beginDirty = true,
+            beginDirty,
+            tabLeader = LeaderType.DOT,
             ...properties
         }: ITableOfContentsOptions & {
             readonly contentChildren?: readonly (XmlComponent | string)[];
@@ -72,17 +87,30 @@ export class TableOfContents extends FileChild {
              * Note that indentation should come from the paragraph styles defined on the document. By default the styles are TOC1, TOC2, etc. These can be overridden with stylesWithLevels (\t)
              */
             readonly cachedEntries?: readonly ToCEntry[];
+            /**
+             * Whether the field is written dirty, so Word updates the table when it opens the document, after asking to.
+             * Default is dirty, unless the document is given `pageNumbers`: then it is written clean, so Word shows it as
+             * it is written, and doesn't ask.
+             */
             readonly beginDirty?: boolean;
+            /**
+             * What fills the space between an entry and its page number, such as dots or nothing, as the "Tab leader" of
+             * Word's Table of Contents dialog. Word keeps it when it updates the page numbers or the entire table. Default
+             * is dots.
+             */
+            readonly tabLeader?: (typeof LeaderType)[keyof typeof LeaderType];
         } = {},
     ) {
         super("w:sdt");
-        this.root.push(new StructuredDocumentTagProperties(alias));
+        const sdtProperties = new StructuredDocumentTagProperties(alias);
+        sdtProperties.addChildElement(createDocumentPartObject("Table of Contents"));
+        this.root.push(sdtProperties);
 
         const content = new StructuredDocumentTagContent();
 
         const beginParagraphMandatoryChildren = [
             new Run({
-                children: [createBegin(beginDirty), new FieldInstruction(properties), createSeparate()],
+                children: [beginOf(beginDirty), new FieldInstruction(properties), createSeparate()],
             }),
         ];
 
@@ -108,7 +136,7 @@ export class TableOfContents extends FileChild {
 
                 return new Paragraph({
                     style,
-                    tabStops: this.getTabStopsForLevel(entry.level),
+                    tabStops: this.getTabStopsForLevel(entry.level, tabLeader),
                     children,
                 });
             });
@@ -142,12 +170,35 @@ export class TableOfContents extends FileChild {
             });
 
             content.addChildElement(endParagraph);
+
+            if (contentChildren.length === 0) {
+                this.fromHeadings = { properties, beginDirty, tabLeader };
+            }
         }
 
         this.root.push(content);
     }
 
-    private getTabStopsForLevel(level: number, pageWidth: number = 9025): readonly TabStopDefinition[] {
+    /**
+     * Written empty, and filled in from the headings once the body it is in is written, unless it was given its content.
+     * The page numbers are aligned to the right of the text in its section.
+     */
+    public prepForXml(context: IContext): IXmlableObject | undefined {
+        const xml = super.prepForXml(context) as IXmlableObject;
+        recordTableOfContents(xml, this.fromHeadings && { ...this.fromHeadings, textWidth: this.textWidthIn(context) });
+        return xml;
+    }
+
+    /** The width of the text in the section it is in */
+    private textWidthIn(context: IContext): number {
+        return context.file?.Document?.View.Body.getSectionPropertiesFor(this)?.AvailableTextWidth ?? DEFAULT_AVAILABLE_WIDTH;
+    }
+
+    private getTabStopsForLevel(
+        level: number,
+        leader: TabStopDefinition["leader"],
+        pageWidth: number = 9025,
+    ): readonly TabStopDefinition[] {
         const levelSpace = 240;
         const levelPosition = pageWidth + 1 - (level - 1) * levelSpace; // TODO: should be equal to page width + 1 - level margin
         return [
@@ -158,7 +209,7 @@ export class TableOfContents extends FileChild {
             {
                 type: "right",
                 position: pageWidth,
-                leader: "dot",
+                leader,
             },
         ];
     }

@@ -3,9 +3,11 @@
  *
  * @module
  */
-import type { Element } from "xml-js";
 
-import { getFirstLevelElements } from "./util";
+import { isSamePart } from "@util/package-paths";
+import type { XmlElement as Element } from "@util/xml";
+
+import { localName, packageElementsOf } from "./util";
 
 /**
  * Appends a content type definition to the [Content_Types].xml structure.
@@ -25,12 +27,12 @@ import { getFirstLevelElements } from "./util";
  * ```
  */
 export const appendContentType = (element: Element, contentType: string, extension: string): void => {
-    const relationshipElements = getFirstLevelElements(element, "Types");
+    const { elements, nameOf } = packageElementsOf(element, "Types");
 
-    const exist = relationshipElements.some(
+    const exist = elements.some(
         (el) =>
             el.type === "element" &&
-            el.name === "Default" &&
+            localName(el) === "Default" &&
             el?.attributes?.ContentType === contentType &&
             el?.attributes?.Extension === extension,
     );
@@ -39,12 +41,64 @@ export const appendContentType = (element: Element, contentType: string, extensi
     }
 
     // eslint-disable-next-line functional/immutable-data
-    relationshipElements.push({
+    elements.push({
         attributes: {
             ContentType: contentType,
             Extension: extension,
         },
-        name: "Default",
+        // In the root's namespace, whatever its prefix
+        name: nameOf("Default"),
         type: "element",
     });
+};
+
+/**
+ * Appends a content type for one part of the package to the [Content_Types].xml structure, such as a chart a patch
+ * adds, unless the part already has one.
+ *
+ * @param element - The [Content_Types].xml root element
+ * @param contentType - The part's MIME type (e.g., "application/vnd.openxmlformats-officedocument.drawingml.chart+xml")
+ * @param partName - The part's path in the package (e.g., "/word/charts/chart1.xml")
+ */
+export const appendContentTypeOverride = (element: Element, contentType: string, partName: string): void => {
+    const { elements, nameOf } = packageElementsOf(element, "Types");
+
+    if (
+        elements.some(
+            (el) => el.type === "element" && localName(el) === "Override" && isSamePart(String(el.attributes?.PartName), partName),
+        )
+    ) {
+        return;
+    }
+
+    // eslint-disable-next-line functional/immutable-data
+    elements.push({
+        attributes: {
+            ContentType: contentType,
+            PartName: partName,
+        },
+        // In the root's namespace, whatever its prefix
+        name: nameOf("Override"),
+        type: "element",
+    });
+};
+
+/**
+ * Removes the content type of one part of the package from the [Content_Types].xml structure, such as a part a patch
+ * removes. Part names are compared without case.
+ *
+ * @param element - The [Content_Types].xml root element
+ * @param partName - The part's path in the package (e.g., "/word/embeddings/Microsoft_Excel_Worksheet1.xlsx")
+ */
+export const removeContentTypeOverride = (element: Element, partName: string): void => {
+    // Found by its local name, as it can have a prefix
+    const types = element.elements?.find((el) => localName(el) === "Types");
+    if (types?.elements === undefined) {
+        return;
+    }
+
+    // eslint-disable-next-line functional/immutable-data
+    types.elements = types.elements.filter(
+        (el) => !(localName(el) === "Override" && isSamePart(String(el.attributes?.PartName ?? ""), partName)),
+    );
 };

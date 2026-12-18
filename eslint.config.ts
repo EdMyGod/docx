@@ -1,6 +1,7 @@
 import eslint from "@eslint/js";
 import type { Linter } from "eslint";
-import importPlugin from "eslint-plugin-import";
+import { createTypeScriptImportResolver } from "eslint-import-resolver-typescript";
+import { createNodeResolver, importX } from "eslint-plugin-import-x";
 import unicorn from "eslint-plugin-unicorn";
 import jsdoc from "eslint-plugin-jsdoc";
 import preferArrow from "eslint-plugin-prefer-arrow";
@@ -10,10 +11,21 @@ import tsEslint from "typescript-eslint";
 
 const config: Linter.Config<Linter.RulesRecord>[] = [
     {
-        ignores: ["**/vite.config.ts", "**/dist/**", "**/coverage/**", "**/*.js", "eslint.config.ts", "**/demo/**", "**/scripts/**"],
+        ignores: [
+            "**/vite*.config.ts",
+            "**/dist/**",
+            "docs/live-examples/lib/**",
+            "**/coverage/**",
+            "**/*.js",
+            "eslint.config.ts",
+            "**/demo/**",
+            "**/scripts/**",
+            // Worktrees Claude Code makes for other branches, which have their own copies of the source
+            ".claude/**",
+        ],
     },
     eslint.configs.recommended,
-    importPlugin.flatConfigs.recommended,
+    importX.flatConfigs.recommended,
     ...tsEslint.configs.recommended,
     ...tsEslint.configs.stylistic,
     {
@@ -33,10 +45,7 @@ const config: Linter.Config<Linter.RulesRecord>[] = [
         },
 
         settings: {
-            "import/resolver": {
-                typescript: true,
-                node: true,
-            },
+            "import-x/resolver-next": [createTypeScriptImportResolver(), createNodeResolver()],
         },
 
         rules: {
@@ -111,10 +120,13 @@ const config: Linter.Config<Linter.RulesRecord>[] = [
             ],
 
             "@typescript-eslint/consistent-type-assertions": "error",
-            "@typescript-eslint/consistent-type-imports": ["error", {
-                prefer: "type-imports",
-                fixStyle: "inline-type-imports",
-            }],
+            "@typescript-eslint/consistent-type-imports": [
+                "error",
+                {
+                    prefer: "type-imports",
+                    fixStyle: "inline-type-imports",
+                },
+            ],
             "@typescript-eslint/dot-notation": "error",
 
             "@typescript-eslint/explicit-function-return-type": [
@@ -221,10 +233,10 @@ const config: Linter.Config<Linter.RulesRecord>[] = [
             "id-denylist": ["error", "any", "Number", "number", "String", "string", "Boolean", "boolean", "Undefined", "undefined"],
 
             "id-match": "error",
-            "import/no-default-export": "error",
-            "import/no-duplicates": ["error", { "prefer-inline": true }],
-            "import/no-extraneous-dependencies": "off",
-            "import/no-internal-modules": "off",
+            "import-x/no-default-export": "error",
+            "import-x/no-duplicates": ["error", { "prefer-inline": true }],
+            "import-x/no-extraneous-dependencies": "off",
+            "import-x/no-internal-modules": "off",
             "sort-imports": [
                 "error",
                 {
@@ -232,7 +244,7 @@ const config: Linter.Config<Linter.RulesRecord>[] = [
                     ignoreDeclarationSort: true,
                 },
             ],
-            "import/order": [
+            "import-x/order": [
                 "error",
                 {
                     groups: [["external", "builtin"], "internal", ["sibling", "parent", "index"]],
@@ -273,6 +285,17 @@ const config: Linter.Config<Linter.RulesRecord>[] = [
             "no-new-wrappers": "error",
             "no-param-reassign": "error",
             "no-redeclare": "error",
+            // The ES2015 build wraps a super() inside a branch in an arrow function when the class has fields, and
+            // Next.js Turbopack turns that arrow function into a plain function, which can't call super()
+            // https://github.com/dolanmiu/docx/issues/3473
+            "no-restricted-syntax": [
+                "error",
+                {
+                    selector:
+                        "CallExpression[callee.type='Super']:not(MethodDefinition[kind='constructor'] > FunctionExpression > BlockStatement > ExpressionStatement > CallExpression)",
+                    message: "Call super() once, as a statement of its own at the top level of the constructor.",
+                },
+            ],
             "no-return-await": "error",
             "no-sequences": "error",
             "no-shadow": "off",
@@ -325,7 +348,6 @@ const config: Linter.Config<Linter.RulesRecord>[] = [
 
             "functional/prefer-property-signatures": "error",
             "functional/no-mixed-types": "error",
-            "functional/prefer-readonly-type": "error",
 
             "@typescript-eslint/no-unused-vars": [
                 "error",
@@ -365,6 +387,106 @@ const config: Linter.Config<Linter.RulesRecord>[] = [
                 "error",
                 {
                     argsIgnorePattern: "^[_]+$",
+                },
+            ],
+        },
+    },
+    // docx's optional entries, docx/shapes (src/shapes), docx/watermarks (src/watermarks), docx/charts (src/charts) and
+    // docx/layout (src/layout), are built on docx's public API. They import docx by name, so their builds leave docx out
+    // and the package has one copy of each class and id counter. docx doesn't import them. Specs may import docx's
+    // internals, such as the Formatter. docx/math (src/math) re-exports docx's math, which docx still exports and keeps in
+    // src/file/paragraph/math. src/text-layout measures text for docx/shapes and docx/layout, and each bundles a copy.
+    // docx/html (src/html) imports docx/math by name too, for the math in HTML. docx/macros (src/macros) writes VBA
+    // projects for docx's macros, and docx/embedded-files (src/embedded-files) embeds files as OLE objects.
+    // src/compound-file writes the compound files both keep them in, and each bundles a copy. docx/bibliography
+    // (src/bibliography) writes citations and bibliographies, and docx/signature-lines (src/signature-lines) lines to
+    // sign the document on. Spec helpers (src/tests) may import the entries, as specs do
+    {
+        files: ["src/**/*.ts"],
+        ignores: [
+            "src/shapes/**",
+            "src/watermarks/**",
+            "src/charts/**",
+            "src/math/**",
+            "src/layout/**",
+            "src/html/**",
+            "src/macros/**",
+            "src/embedded-files/**",
+            "src/compound-file/**",
+            "src/text-layout/**",
+            "src/bibliography/**",
+            "src/signature-lines/**",
+            "src/tests/**",
+            "**/*.spec.ts",
+        ],
+        rules: {
+            "no-restricted-imports": [
+                "error",
+                {
+                    paths: [{ name: "docx", message: "docx doesn't import itself by name. Use a path alias such as @file/" }],
+                    patterns: [
+                        { group: ["docx/*"], message: "docx doesn't import its optional entries, such as docx/shapes" },
+                        {
+                            regex: "(^|/)(shapes|watermarks|charts|layout|html|macros|embedded-files|compound-file|text-layout|bibliography|signature-lines)(/|$)",
+                            message: "docx doesn't import its optional entries, such as docx/shapes",
+                        },
+                    ],
+                },
+            ],
+        },
+    },
+    {
+        files: [
+            "src/shapes/*.ts",
+            "src/watermarks/*.ts",
+            "src/charts/*.ts",
+            "src/math/*.ts",
+            "src/layout/*.ts",
+            "src/html/*.ts",
+            "src/macros/*.ts",
+            "src/embedded-files/*.ts",
+            "src/compound-file/*.ts",
+            "src/text-layout/*.ts",
+            "src/bibliography/*.ts",
+            "src/signature-lines/*.ts",
+        ],
+        ignores: ["**/*.spec.ts"],
+        rules: {
+            "no-restricted-imports": [
+                "error",
+                {
+                    patterns: [
+                        {
+                            group: ["@file/*", "@util/*", "@export/*", "@shared", "@shared/*"],
+                            message: 'Optional entries import docx from "docx"',
+                        },
+                        { regex: "^\\.\\./(?!(text-layout|compound-file)(/|$))", message: 'Optional entries import docx from "docx"' },
+                    ],
+                },
+            ],
+        },
+    },
+    {
+        files: [
+            "src/shapes/*/*.ts",
+            "src/watermarks/*/*.ts",
+            "src/charts/*/*.ts",
+            "src/layout/*/*.ts",
+            "src/html/*/*.ts",
+            "src/bibliography/*/*.ts",
+        ],
+        ignores: ["**/*.spec.ts"],
+        rules: {
+            "no-restricted-imports": [
+                "error",
+                {
+                    patterns: [
+                        {
+                            group: ["@file/*", "@util/*", "@export/*", "@shared", "@shared/*"],
+                            message: 'Optional entries import docx from "docx"',
+                        },
+                        { regex: "^\\.\\./\\.\\./(?!text-layout(/|$))", message: 'Optional entries import docx from "docx"' },
+                    ],
                 },
             ],
         },

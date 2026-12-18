@@ -10,7 +10,9 @@ For example, you could have one section which is portrait with a header and foot
 
 This creates a simple section in a document with one paragraph inside:
 
-```ts
+```ts live
+import { Document, Paragraph, TextRun } from "docx";
+
 const doc = new Document({
     sections: [
         {
@@ -28,7 +30,9 @@ const doc = new Document({
 
 Create documents with multiple sections for different layouts:
 
-```ts
+```ts live
+import { Document, PageOrientation, Paragraph } from "docx";
+
 const doc = new Document({
     sections: [
         {
@@ -66,8 +70,8 @@ Setting the section type determines how the contents of the section will be plac
 | `ODD_PAGE`    | Start on the next odd-numbered page            |
 | `NEXT_COLUMN` | Start in the next column                       |
 
-```ts
-import { SectionType } from "docx";
+```ts live
+import { Document, Paragraph, SectionType } from "docx";
 
 const doc = new Document({
     sections: [
@@ -95,7 +99,9 @@ const doc = new Document({
 
 ### Different Headers Per Section
 
-```ts
+```ts live
+import { Document, Header, Paragraph } from "docx";
+
 const doc = new Document({
     sections: [
         {
@@ -120,8 +126,8 @@ const doc = new Document({
 
 ### Portrait and Landscape Mix
 
-```ts
-import { PageOrientation, convertMillimetersToTwip } from "docx";
+```ts live
+import { Document, PageOrientation, Paragraph, Table, TableCell, TableRow, convertMillimetersToTwip } from "docx";
 
 const doc = new Document({
     sections: [
@@ -135,8 +141,9 @@ const doc = new Document({
                 page: {
                     size: {
                         orientation: PageOrientation.LANDSCAPE,
-                        width: convertMillimetersToTwip(297),
-                        height: convertMillimetersToTwip(210),
+                        // The A4 portrait size, which LANDSCAPE turns on its side
+                        width: convertMillimetersToTwip(210),
+                        height: convertMillimetersToTwip(297),
                     },
                 },
             },
@@ -144,7 +151,16 @@ const doc = new Document({
                 new Table({
                     // Wide table that needs landscape
                     rows: [
-                        /* ... */
+                        new TableRow({
+                            children: ["January", "February", "March", "April", "May", "June", "July", "August"].map(
+                                (month) => new TableCell({ children: [new Paragraph(month)] }),
+                            ),
+                        }),
+                        new TableRow({
+                            children: ["120", "135", "150", "160", "155", "170", "180", "175"].map(
+                                (sales) => new TableCell({ children: [new Paragraph(sales)] }),
+                            ),
+                        }),
                     ],
                 }),
             ],
@@ -155,7 +171,9 @@ const doc = new Document({
 
 ### Multi-Column Section
 
-```ts
+```ts live
+import { Document, Paragraph, SectionType } from "docx";
+
 const doc = new Document({
     sections: [
         {
@@ -171,7 +189,11 @@ const doc = new Document({
                     space: 708,
                 },
             },
-            children: [new Paragraph("Two-column content...")],
+            children: [
+                new Paragraph(
+                    "Two-column content flows down the first column and then carries on at the top of the second, like the columns of a newspaper. The section breaks before and after it are continuous, so the columns sit on the same page as the paragraphs around them.",
+                ),
+            ],
         },
         {
             // Back to single column
@@ -184,16 +206,56 @@ const doc = new Document({
 });
 ```
 
+### Document Grid
+
+The document grid sets a fixed number of lines per page and characters per line, as East Asian documents often do. It's Word's Layout → Page Setup → Document Grid, and is set with `grid` in a section's `properties`:
+
+- `type`: `DocumentGridType.LINES` fixes only the line pitch. `LINES_AND_CHARS` fixes the line pitch and the character pitch. `SNAP_TO_CHARS` snaps characters to the grid. `DEFAULT` has no grid.
+- `linePitch`: the height of each line, in twips (twentieths of a point).
+- `charSpace`: how much wider each character is than the Normal font size, in 4096ths of a point. For a number of characters per line, use `(text width in points / characters per line - Normal font size in points) * 4096`.
+
+This example has 28 characters per line: the text of an A4 page with the default margins is 451.3pt wide, so with 10.5pt text, `charSpace` is `(451.3 / 28 - 10.5) * 4096`, which is about 23010.
+
+```ts live
+import { Document, DocumentGridType, Paragraph } from "docx";
+
+const doc = new Document({
+    styles: {
+        default: {
+            // 10.5pt Normal text
+            document: { run: { size: 21 } },
+        },
+    },
+    sections: [
+        {
+            properties: {
+                grid: {
+                    type: DocumentGridType.LINES_AND_CHARS,
+                    linePitch: 312,
+                    charSpace: 23010,
+                },
+            },
+            children: [
+                new Paragraph("这一段的每一行有二十八个字。文档网格让每个汉字占据相同的宽度，所以每行的字数是固定的，就像稿纸一样。"),
+            ],
+        },
+    ],
+});
+```
+
 ## Section Properties Reference
 
-| Property      | Type                    | Description                             |
-| ------------- | ----------------------- | --------------------------------------- |
-| type          | `SectionType`           | How section starts relative to previous |
-| page          | `IPageSizeAttributes`   | Page size, margins, borders             |
-| column        | `IColumnsAttributes`    | Multi-column configuration              |
-| titlePage     | `boolean`               | Different first page header/footer      |
-| lineNumbers   | `ILineNumberAttributes` | Line numbering configuration            |
-| verticalAlign | `VerticalAlign`         | Vertical alignment of content           |
+| Property           | Type                           | Description                                                                                                     |
+| ------------------ | ------------------------------ | --------------------------------------------------------------------------------------------------------------- |
+| type               | `SectionType`                  | How section starts relative to previous                                                                         |
+| page               | `IPageSizeAttributes`          | Page size, margins, borders                                                                                     |
+| column             | `IColumnsAttributes`           | Multi-column configuration                                                                                      |
+| titlePage          | `boolean`                      | Different first page header/footer                                                                              |
+| lineNumbers        | `ILineNumberAttributes`        | Line numbering configuration                                                                                    |
+| verticalAlign      | `VerticalAlign`                | Vertical alignment of content                                                                                   |
+| grid               | `IDocGridAttributesProperties` | Lines per page and characters per line, see [Document Grid](#document-grid)                                     |
+| footnoteProperties | `IFootnotePropertiesOptions`   | Where footnotes go and how they're numbered, see [Footnotes](usage/footnotes.md#position-and-numbering)         |
+| endnoteProperties  | `IEndnotePropertiesOptions`    | Where endnotes go and how they're numbered, with the same options as `footnoteProperties` and `EndnotePosition` |
 
 ## Related Topics
 
@@ -206,12 +268,12 @@ const doc = new Document({
 
 ### Multiple Sections
 
-[Example](https://raw.githubusercontent.com/dolanmiu/docx/master/demo/16-multiple-sections.ts ":include")
+[Example](https://raw.githubusercontent.com/dolanmiu/docx/master/demo/page-layout/multiple-sections.ts ":include")
 
-_Source: https://github.com/dolanmiu/docx/blob/master/demo/16-multiple-sections.ts_
+_Source: https://github.com/dolanmiu/docx/blob/master/demo/page-layout/multiple-sections.ts_
 
 ### Section Types
 
-[Example](https://raw.githubusercontent.com/dolanmiu/docx/master/demo/58-section-types.ts ":include")
+[Example](https://raw.githubusercontent.com/dolanmiu/docx/master/demo/page-layout/section-types.ts ":include")
 
-_Source: https://github.com/dolanmiu/docx/blob/master/demo/58-section-types.ts_
+_Source: https://github.com/dolanmiu/docx/blob/master/demo/page-layout/section-types.ts_
