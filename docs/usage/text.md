@@ -547,6 +547,24 @@ const doc = new Document({
 });
 ```
 
+### Line breaks in a string
+
+A line ending in a run's text starts a new line in the same paragraph, as `break` does. A line feed (`\n`), a Windows line ending (`\r\n`), a carriage return (`\r`) and a vertical tab (`\v`, the character Word uses for a manual line break) each write one break. Empty lines and the spaces a line starts with are kept, so text such as indented JSON keeps its shape.
+
+?> Line breaks from line endings need docx 9.19.0. Earlier versions write the line endings in the text, where Word shows each as a space, and drop a `\v`.
+
+```ts live
+import { Document, Paragraph, TextRun } from "docx";
+
+const text = "Packing list\r\n  Paper\r\n  Ink\r\n\r\nReady to ship";
+
+const doc = new Document({
+    sections: [{ children: [new Paragraph({ children: [new TextRun(text)] })] }],
+});
+```
+
+A line ending at the end of the text writes a break there too, so the paragraph ends with an empty line. Trim the text first if you don't want one.
+
 ## Hyphens
 
 `NoBreakHyphen` is a hyphen that a line never breaks at, the character Word inserts for Ctrl+Shift+-. It keeps a negative number or a hyphenated name on one line. `SoftHyphen` is an optional hyphen: it's hidden unless Word breaks the line there.
